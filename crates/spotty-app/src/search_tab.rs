@@ -1,0 +1,262 @@
+//! One tab: a search box and its results table over the shared index.
+//! Each tab keeps its own query, results, sort order and selection.
+
+use std::sync::{Arc, RwLock};
+
+use gpui::*;
+use gpui_component::input::{InputEvent, InputState};
+use gpui_component::table::{TableEvent, TableState};
+use spotty_index::{EntryId, Index, SortKey};
+
+use crate::open_path;
+use crate::table::ResultsTable;
+
+/// What a tab carries when it moves to another window: its query and sort.
+/// The tab is rebuilt there, since its widgets belong to the window that
+/// made them.
+pub struct TabSeed {
+    pub query: String,
+    pub sort: Option<(SortKey, bool)>,
+}
+
+pub struct SearchTab {
+    pub input: Entity<InputState>,
+    pub table: Entity<TableState<ResultsTable>>,
+    index: Arc<RwLock<Index>>,
+    pub query: String,
+    /// The sort the current results were produced with.
+    applied_sort: Option<(SortKey, bool)>,
+    /// The index changed since this tab last searched.
+    pub stale: bool,
+    search_task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SearchTab {
+    pub fn new(index: Arc<RwLock<Index>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("검색"));
+        let table = cx.new(|cx| {
+            TableState::new(ResultsTable::new(index.clone()), window, cx)
+                .col_movable(false)
+                .col_selectable(false)
+                // The delegate keeps the multi-selection; see ResultsTable::render_tr.
+                .select_on_modifier_click(false)
+                .sortable(false)
+        });
+
+        let subscriptions = vec![
+            cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    this.query = input.read(cx).value().to_string();
+                    this.run_search(true, cx);
+                }
+                InputEvent::PressEnter { secondary, .. } => this.open_selected(*secondary, cx),
+                _ => {}
+            }),
+            cx.subscribe(&table, |this, _, event: &TableEvent, cx| match event {
+                TableEvent::DoubleClickedRow(_) => this.open_selected(false, cx),
+                TableEvent::SelectRow(_) => cx.notify(),
+                TableEvent::RightClickedRow(Some(row)) => this.context_menu(*row, cx),
+                _ => {}
+            }),
+            // A column header click changes the delegate's sort: search again
+            // in the background rather than sorting a million rows here.
+            cx.observe(&table, |this, table, cx| {
+                if table.read(cx).delegate().sort != this.applied_sort {
+                    this.run_search(false, cx);
+                }
+                cx.notify();
+            }),
+        ];
+
+        Self {
+            input,
+            table,
+            index,
+            query: String::new(),
+            applied_sort: None,
+            stale: true,
+            search_task: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn from_seed(
+        index: Arc<RwLock<Index>>,
+        seed: TabSeed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut tab = Self::new(index, window, cx);
+        tab.table
+            .update(cx, |t, _| t.delegate_mut().sort = seed.sort);
+        tab.input
+            .update(cx, |i, cx| i.set_value(seed.query.clone(), window, cx));
+        tab.query = seed.query;
+        tab.stale = true;
+        tab
+    }
+
+    pub fn seed(&self, cx: &App) -> TabSeed {
+        TabSeed {
+            query: self.query.clone(),
+            sort: self.sort(cx),
+        }
+    }
+
+    /// Tab title: the query, or "모든 파일" when empty.
+    pub fn title(&self) -> SharedString {
+        let q = self.query.trim();
+        if q.is_empty() {
+            "모든 파일".into()
+        } else {
+            q.to_string().into()
+        }
+    }
+
+    pub fn result_count(&self, cx: &App) -> usize {
+        self.table.read(cx).delegate().results.len()
+    }
+
+    pub fn sort(&self, cx: &App) -> Option<(SortKey, bool)> {
+        self.table.read(cx).delegate().sort
+    }
+
+    pub fn selected_entry(&self, cx: &App) -> Option<EntryId> {
+        let table = self.table.read(cx);
+        let row = table.selected_row()?;
+        table.delegate().results.get(row).copied()
+    }
+
+    /// Searches in the background. `fresh`: the query changed, so jump to the
+    /// top; otherwise keep the selected entry selected.
+    pub fn run_search(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        self.stale = false;
+        let query = self.query.clone();
+        let index = self.index.clone();
+        let sort = self.sort(cx);
+        let search = cx.background_spawn(async move {
+            let idx = index.read().unwrap();
+            let mut hits = idx.search(&query);
+            if let Some((key, descending)) = sort {
+                idx.sort(&mut hits, key, descending);
+            }
+            hits
+        });
+        // Replacing the task drops (cancels) a search the user typed past.
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            let hits = search.await;
+            this.update(cx, |this, cx| {
+                this.applied_sort = sort;
+                this.set_results(hits, fresh, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn set_results(&mut self, hits: Vec<EntryId>, fresh: bool, cx: &mut Context<Self>) {
+        let keep = if fresh { None } else { self.selected_entry(cx) };
+        self.table.update(cx, |table, cx| {
+            let row = keep.and_then(|id| hits.iter().position(|&h| h == id));
+            table.delegate_mut().results = Arc::new(hits);
+            if fresh {
+                table.delegate_mut().selected.clear();
+            }
+            if table.delegate().results.is_empty() {
+                // Nothing to select.
+            } else if let Some(row) = row {
+                table.set_selected_row(row, cx);
+            } else if fresh || keep.is_some() {
+                table.set_selected_row(0, cx);
+                table.delegate_mut().select_only(0);
+                table.scroll_to_row(0, cx);
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Arrow keys: move the focused row; with Shift, extend the selection.
+    pub fn move_selection(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, cx| {
+            let count = table.delegate().results.len();
+            if count == 0 {
+                return;
+            }
+            let current = table.selected_row().unwrap_or(0) as isize;
+            let next = (current + delta).clamp(0, count as isize - 1) as usize;
+            table.set_selected_row(next, cx);
+            if extend {
+                table.delegate_mut().select_range(next, false);
+            } else {
+                table.delegate_mut().select_only(next);
+            }
+            table.scroll_to_row(next.saturating_sub(5), cx);
+        });
+        cx.notify();
+    }
+
+    /// Drops results and selection (the index is being rebuilt).
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.search_task = None;
+        self.stale = true;
+        self.table.update(cx, |t, cx| {
+            let d = t.delegate_mut();
+            d.results = Arc::new(Vec::new());
+            d.selected.clear();
+            d.anchor = None;
+            t.clear_selection(cx);
+            cx.notify();
+        });
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.table.update(cx, |t, cx| {
+            t.delegate_mut().select_all();
+            cx.notify();
+        });
+    }
+
+    /// Selected entries in list order.
+    pub fn selected_entries(&self, cx: &App) -> Vec<EntryId> {
+        self.table.read(cx).delegate().selected_in_order()
+    }
+
+    pub fn selected_count(&self, cx: &App) -> usize {
+        self.table.read(cx).delegate().selected.len()
+    }
+
+    /// Right-click: the row joins the selection if it is not in it already
+    /// (as in Explorer), then the shell's own menu for the selection opens.
+    fn context_menu(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.table.update(cx, |t, cx| {
+            let d = t.delegate_mut();
+            let hit = d.results.get(row).is_some_and(|id| d.selected.contains(id));
+            if !hit {
+                d.select_only(row);
+                t.set_selected_row(row, cx);
+            }
+            cx.notify();
+        });
+        let ids = self.selected_entries(cx);
+        let paths: Vec<std::path::PathBuf> = {
+            let idx = self.index.read().unwrap();
+            ids.iter().map(|&id| idx.path(id)).collect()
+        };
+        if paths.is_empty() {
+            return;
+        }
+        // Outside any update: the menu runs its own message loop.
+        cx.spawn(async move |_, _| crate::shell_menu(&paths))
+            .detach();
+    }
+
+    pub fn open_selected(&mut self, reveal: bool, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_entry(cx) else {
+            return;
+        };
+        let path = self.index.read().unwrap().path(id);
+        // Outside the update: shell calls pump messages (see context_menu).
+        cx.spawn(async move |_, _| open_path(&path, reveal)).detach();
+    }
+}

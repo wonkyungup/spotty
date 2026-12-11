@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/spotty-index", "crates/spotty-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+spotty-index = { path = "crates/spotty-index" }
+# GPUI from the gpui-pre weekly snapshots of Zed. All gpui-pre-* crates and
+# gpui-component must move together: gpui-component pins gpui-pre exactly.
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16" }
+gpui-component = "=0.13.0"
+rayon = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

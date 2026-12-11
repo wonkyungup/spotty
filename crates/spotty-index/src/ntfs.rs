@@ -1,0 +1,631 @@
+//! Fast scan of an NTFS volume by reading its Master File Table directly,
+//! the way Everything does. Needs administrator rights (the volume is opened
+//! as `\\.\C:`); callers fall back to walking folders when this fails.
+//!
+//! The MFT is one record (usually 1 KiB) per file. Each record has a
+//! `$STANDARD_INFORMATION` attribute (times), one or more `$FILE_NAME`
+//! attributes (name + parent record number) and a `$DATA` attribute (size).
+//! The MFT itself is record 0 and may be fragmented, so its data runs are
+//! decoded first and then read in large sequential chunks.
+
+use std::fs::File;
+use std::io;
+use std::os::windows::fs::FileExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, RwLock};
+
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::Ioctl::{
+    FSCTL_GET_NTFS_VOLUME_DATA, FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL,
+    NTFS_VOLUME_DATA_BUFFER, READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0,
+    USN_REASON_FILE_DELETE,
+};
+
+use crate::{Entry, EntryId, Index, NO_PARENT, ScanProgress, cache};
+
+const ROOT_RECORD: u64 = 5;
+/// Records below this are NTFS metadata ($MFT, $LogFile, ...), except the root.
+const FIRST_USER_RECORD: u64 = 24;
+const CHUNK_BYTES: u64 = 8 << 20;
+
+const ATTR_STANDARD_INFORMATION: u32 = 0x10;
+const ATTR_FILE_NAME: u32 = 0x30;
+const ATTR_DATA: u32 = 0x80;
+const ATTR_END: u32 = 0xFFFF_FFFF;
+
+const NAMESPACE_DOS: u8 = 2;
+
+#[derive(Default, Clone)]
+struct Record {
+    in_use: bool,
+    is_dir: bool,
+    /// Name and parent record from the best `$FILE_NAME` seen so far.
+    name: Option<Box<str>>,
+    name_is_dos: bool,
+    parent: u64,
+    size: u64,
+    modified: i64,
+}
+
+fn le_u16(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+fn le_u32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+fn le_u64(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+/// FILETIME (100 ns since 1601) to seconds since 1970.
+fn filetime_to_unix(ft: u64) -> i64 {
+    if ft == 0 { 0 } else { (ft / 10_000_000) as i64 - 11_644_473_600 }
+}
+
+/// Applies the update sequence array: the last two bytes of every sector
+/// were swapped out on disk and must be put back. False if the record is torn.
+fn apply_fixup(rec: &mut [u8], bytes_per_sector: usize) -> bool {
+    if rec.len() < 48 || &rec[0..4] != b"FILE" {
+        return false;
+    }
+    let usa_offset = le_u16(rec, 4) as usize;
+    let usa_count = le_u16(rec, 6) as usize;
+    if usa_count == 0 || usa_offset + usa_count * 2 > rec.len() {
+        return false;
+    }
+    let usn = [rec[usa_offset], rec[usa_offset + 1]];
+    for i in 1..usa_count {
+        let end = i * bytes_per_sector;
+        if end > rec.len() {
+            break;
+        }
+        if rec[end - 2..end] != usn {
+            return false;
+        }
+        rec[end - 2] = rec[usa_offset + i * 2];
+        rec[end - 1] = rec[usa_offset + i * 2 + 1];
+    }
+    true
+}
+
+/// Decodes a non-resident attribute's run list into (byte offset, byte length) extents.
+fn decode_runs(runs: &[u8], cluster: u64) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut lcn: i64 = 0;
+    while i < runs.len() && runs[i] != 0 {
+        let header = runs[i];
+        let len_size = (header & 0x0F) as usize;
+        let off_size = (header >> 4) as usize;
+        i += 1;
+        if i + len_size + off_size > runs.len() {
+            break;
+        }
+        let mut length: u64 = 0;
+        for k in 0..len_size {
+            length |= (runs[i + k] as u64) << (8 * k);
+        }
+        i += len_size;
+        if off_size == 0 {
+            // Sparse run: no clusters on disk (does not happen for $MFT).
+            continue;
+        }
+        let mut delta: i64 = 0;
+        for k in 0..off_size {
+            delta |= (runs[i + k] as i64) << (8 * k);
+        }
+        // Sign-extend.
+        let shift = 64 - 8 * off_size as u32;
+        delta = (delta << shift) >> shift;
+        i += off_size;
+        lcn += delta;
+        out.push((lcn as u64 * cluster, length * cluster));
+    }
+    out
+}
+
+/// Parses one fixed-up record into `records` (which may be its base record).
+fn parse_record(rec: &[u8], number: u64, records: &mut [Record]) {
+    let flags = le_u16(rec, 0x16);
+    let base = le_u64(rec, 0x20) & 0x0000_FFFF_FFFF_FFFF;
+    let target = if base != 0 { base } else { number } as usize;
+    if target >= records.len() {
+        return;
+    }
+    if base == 0 {
+        records[target].in_use = flags & 0x01 != 0;
+        records[target].is_dir = flags & 0x02 != 0;
+    }
+
+    let mut at = le_u16(rec, 0x14) as usize;
+    while at + 16 <= rec.len() {
+        let kind = le_u32(rec, at);
+        if kind == ATTR_END {
+            break;
+        }
+        let len = le_u32(rec, at + 4) as usize;
+        if len < 16 || at + len > rec.len() {
+            break;
+        }
+        let a = &rec[at..at + len];
+        let non_resident = a[8] != 0;
+        let attr_name_len = a[9];
+        let value = || -> Option<&[u8]> {
+            let vlen = le_u32(a, 0x10) as usize;
+            let voff = le_u16(a, 0x14) as usize;
+            a.get(voff..voff + vlen)
+        };
+        let r = &mut records[target];
+        match kind {
+            ATTR_STANDARD_INFORMATION if !non_resident => {
+                if let Some(v) = value().filter(|v| v.len() >= 16) {
+                    r.modified = filetime_to_unix(le_u64(v, 8));
+                }
+            }
+            ATTR_FILE_NAME if !non_resident => {
+                if let Some(v) = value().filter(|v| v.len() >= 0x42) {
+                    let name_len = v[0x40] as usize;
+                    let namespace = v[0x41];
+                    let is_dos = namespace == NAMESPACE_DOS;
+                    // Prefer a long name over the 8.3 DOS alias.
+                    if (r.name.is_none() || (r.name_is_dos && !is_dos))
+                        && v.len() >= 0x42 + name_len * 2
+                    {
+                        let units: Vec<u16> =
+                            (0..name_len).map(|k| le_u16(v, 0x42 + k * 2)).collect();
+                        r.name = Some(String::from_utf16_lossy(&units).into_boxed_str());
+                        r.name_is_dos = is_dos;
+                        r.parent = le_u64(v, 0) & 0x0000_FFFF_FFFF_FFFF;
+                    }
+                }
+            }
+            // Unnamed data stream = the file's contents.
+            ATTR_DATA if attr_name_len == 0 => {
+                if non_resident {
+                    // Sizes are valid only in the extent that starts at VCN 0.
+                    if a.len() >= 0x38 && le_u64(a, 0x10) == 0 {
+                        r.size = le_u64(a, 0x30);
+                    }
+                } else if let Some(v) = value() {
+                    r.size = v.len() as u64;
+                }
+            }
+            _ => {}
+        }
+        at += len;
+    }
+}
+
+/// Reads the MFT of the volume whose root is `root` (like `C:\`) into `index`.
+pub(crate) fn scan_volume(
+    root: &Path,
+    index: &Arc<RwLock<Index>>,
+    progress: &Arc<ScanProgress>,
+) -> io::Result<()> {
+    let root_str = root.to_string_lossy();
+    let drive = root_str.trim_end_matches('\\');
+    let volume = File::open(format!(r"\\.\{drive}"))?;
+    // Note where the change journal is now, before reading the MFT, so
+    // nothing that changes during the scan is missed.
+    let journal = query_journal(&volume);
+
+    let mut data = NTFS_VOLUME_DATA_BUFFER::default();
+    let mut returned = 0u32;
+    unsafe {
+        DeviceIoControl(
+            HANDLE(volume.as_raw_handle()),
+            FSCTL_GET_NTFS_VOLUME_DATA,
+            None,
+            0,
+            Some(&mut data as *mut _ as *mut _),
+            size_of::<NTFS_VOLUME_DATA_BUFFER>() as u32,
+            Some(&mut returned),
+            None,
+        )
+    }
+    .map_err(|e| io::Error::other(format!("not an NTFS volume: {e}")))?;
+
+    let cluster = data.BytesPerCluster as u64;
+    let record_size = data.BytesPerFileRecordSegment as usize;
+    let sector = data.BytesPerSector as usize;
+    let record_count = data.MftValidDataLength as u64 / record_size as u64;
+
+    // Record 0 describes the MFT itself; its $DATA runs say where the rest is.
+    let mft_start = data.MftStartLcn as u64 * cluster;
+    let mut first = vec![0u8; record_size.max(sector)];
+    volume.seek_read(&mut first, mft_start)?;
+    let first = &mut first[..record_size];
+    if !apply_fixup(first, sector) {
+        return Err(io::Error::other("MFT record 0 is damaged"));
+    }
+    let mut extents = None;
+    let mut at = le_u16(first, 0x14) as usize;
+    while at + 16 <= first.len() {
+        let kind = le_u32(first, at);
+        let len = le_u32(first, at + 4) as usize;
+        if kind == ATTR_END || len < 16 || at + len > first.len() {
+            break;
+        }
+        if kind == ATTR_DATA && first[at + 8] != 0 {
+            let runs_at = at + le_u16(first, at + 0x20) as usize;
+            extents = Some(decode_runs(&first[runs_at..at + len], cluster));
+            break;
+        }
+        at += len;
+    }
+    let extents = extents.ok_or_else(|| io::Error::other("MFT has no data runs"))?;
+
+    // Read every record, extent by extent, in large chunks.
+    let mut records = vec![Record::default(); record_count as usize];
+    let mut number: u64 = 0;
+    let mut buf = vec![0u8; CHUNK_BYTES as usize];
+    'extents: for (offset, length) in extents {
+        let mut done = 0;
+        while done < length {
+            let want = (length - done).min(CHUNK_BYTES) as usize;
+            let chunk = &mut buf[..want];
+            volume.seek_read(chunk, offset + done)?;
+            for rec in chunk.chunks_exact_mut(record_size) {
+                if number >= record_count {
+                    break 'extents;
+                }
+                if apply_fixup(rec, sector) {
+                    parse_record(rec, number, &mut records);
+                }
+                number += 1;
+            }
+            done += want as u64;
+            progress.entries.store(number as usize, Ordering::Relaxed);
+        }
+    }
+
+    // Keep records that are in use, named, and reach the root through
+    // folders that are kept too (this drops NTFS metadata like $Extend).
+    const UNKNOWN: u8 = 0;
+    const KEEP: u8 = 1;
+    const DROP: u8 = 2;
+    let mut state = vec![UNKNOWN; records.len()];
+    state[ROOT_RECORD as usize] = KEEP;
+    let mut chain = Vec::new();
+    for start in 0..records.len() {
+        let mut cur = start;
+        while state[cur] == UNKNOWN {
+            let r = &records[cur];
+            let parent = r.parent as usize;
+            if !r.in_use
+                || r.name.is_none()
+                || (cur as u64) < FIRST_USER_RECORD
+                || parent >= records.len()
+                || parent == cur
+            {
+                state[cur] = DROP;
+                break;
+            }
+            chain.push(cur);
+            cur = parent;
+        }
+        let verdict = state[cur];
+        for c in chain.drain(..) {
+            state[c] = verdict;
+        }
+    }
+
+    // Record number -> entry id, then push entries with parents resolved.
+    let mut idx = crate::write_index(index);
+    let base = idx.entries.len() as EntryId;
+    let mut ids = vec![NO_PARENT; records.len()];
+    let mut next = base;
+    for (n, s) in state.iter().enumerate() {
+        if *s == KEEP {
+            ids[n] = next;
+            next += 1;
+        }
+    }
+    idx.entries.reserve((next - base) as usize);
+    for (n, r) in records.into_iter().enumerate() {
+        if state[n] != KEEP {
+            continue;
+        }
+        let entry = if n as u64 == ROOT_RECORD {
+            Entry::new(root_str.clone().into(), NO_PARENT, true, 0, r.modified)
+        } else {
+            let size = if r.is_dir { 0 } else { r.size };
+            Entry::new(r.name.unwrap(), ids[r.parent as usize], r.is_dir, size, r.modified)
+        };
+        idx.entries.push(entry);
+    }
+    progress.entries.store(idx.entries.len(), Ordering::Relaxed);
+    idx.record_ids = ids;
+    if let Some((journal_id, _, next_usn)) = journal {
+        idx.journal = (journal_id, next_usn);
+    }
+    drop(idx);
+
+    if let Some((journal_id, _, next_usn)) = journal {
+        spawn_watcher(volume, journal_id, next_usn, index, progress)?;
+    }
+    Ok(())
+}
+
+fn spawn_watcher(
+    volume: File,
+    journal_id: u64,
+    usn: i64,
+    index: &Arc<RwLock<Index>>,
+    progress: &Arc<ScanProgress>,
+) -> io::Result<()> {
+    let (index, progress) = (index.clone(), progress.clone());
+    std::thread::Builder::new()
+        .name("spotty-usn".into())
+        .spawn(move || watch_journal(volume, journal_id, usn, index, progress))?;
+    Ok(())
+}
+
+/// Loads the saved index of the volume at `root` if the change journal still
+/// holds every change made since it was saved; those are then replayed by
+/// the journal watcher. Fails (and the caller scans) otherwise.
+pub(crate) fn load_volume(
+    root: &Path,
+    index: &Arc<RwLock<Index>>,
+    progress: &Arc<ScanProgress>,
+) -> io::Result<()> {
+    let path = cache::cache_path(root).ok_or_else(|| io::Error::other("no cache folder"))?;
+    let drive = root.to_string_lossy().trim_end_matches('\\').to_string();
+    let volume = File::open(format!(r"\\.\{drive}"))?;
+    let (journal_id, first, next) =
+        query_journal(&volume).ok_or_else(|| io::Error::other("no change journal"))?;
+    let (loaded, saved) = cache::load(&path)?;
+    if saved.journal_id != journal_id || saved.usn < first || saved.usn > next {
+        return Err(io::Error::other("cache is older than the change journal"));
+    }
+    progress.entries.store(loaded.entries.len(), Ordering::Relaxed);
+    *crate::write_index(index) = loaded;
+    spawn_watcher(volume, journal_id, saved.usn, index, progress)
+}
+
+/// Saves the index next to the others; failures only cost a slower start.
+pub(crate) fn save_cache(index: &RwLock<Index>) {
+    let idx = index.read().unwrap();
+    let Some(root) = idx.entries.iter().find(|e| e.parent == NO_PARENT) else { return };
+    let Some(path) = cache::cache_path(Path::new(&*root.name)) else { return };
+    if let Err(err) = cache::save(&idx, &path) {
+        eprintln!("could not save the index: {err}");
+    }
+}
+
+// ---- Live changes: the USN change journal ---------------------------------
+
+/// How often the index is saved while changes come in.
+const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
+const RECORD_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+
+/// The journal's id, its oldest kept change number and the next one, if
+/// the volume keeps a journal.
+fn query_journal(volume: &File) -> Option<(u64, i64, i64)> {
+    let mut data = USN_JOURNAL_DATA_V0::default();
+    let mut returned = 0u32;
+    unsafe {
+        DeviceIoControl(
+            HANDLE(volume.as_raw_handle()),
+            FSCTL_QUERY_USN_JOURNAL,
+            None,
+            0,
+            Some(&mut data as *mut _ as *mut _),
+            size_of::<USN_JOURNAL_DATA_V0>() as u32,
+            Some(&mut returned),
+            None,
+        )
+    }
+    .ok()?;
+    Some((data.UsnJournalID, data.FirstUsn, data.NextUsn))
+}
+
+/// One finished change to a file, as the journal reports it when the file is closed.
+struct Change {
+    record: u64,
+    parent: u64,
+    reason: u32,
+    is_dir: bool,
+    name: Box<str>,
+}
+
+/// What to do with a change once it is matched against the index.
+enum Op {
+    Delete { id: EntryId, record: u64 },
+    Update { id: EntryId, rename: Option<(Box<str>, EntryId)>, stat: PathBuf },
+    Create { record: u64, parent: EntryId, name: Box<str>, is_dir: bool, stat: PathBuf },
+}
+
+use std::path::PathBuf;
+
+/// Follows the change journal forever, applying creates, deletes, renames
+/// and size/time changes to the index. Stops if the journal is reset.
+fn watch_journal(
+    volume: File,
+    journal_id: u64,
+    mut usn: i64,
+    index: Arc<RwLock<Index>>,
+    progress: Arc<ScanProgress>,
+) {
+    progress.live.store(true, Ordering::Relaxed);
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut last_save = std::time::Instant::now();
+    let mut unsaved = false;
+    loop {
+        if unsaved && last_save.elapsed() >= SAVE_EVERY {
+            save_cache(&index);
+            last_save = std::time::Instant::now();
+            unsaved = false;
+        }
+        let request = READ_USN_JOURNAL_DATA_V0 {
+            StartUsn: usn,
+            ReasonMask: u32::MAX,
+            // One record per file when it is closed, with all its reasons combined.
+            ReturnOnlyOnClose: 1,
+            Timeout: 0,
+            // Block until there is something to read.
+            BytesToWaitFor: 1,
+            UsnJournalID: journal_id,
+        };
+        let mut returned = 0u32;
+        let read = unsafe {
+            DeviceIoControl(
+                HANDLE(volume.as_raw_handle()),
+                FSCTL_READ_USN_JOURNAL,
+                Some(&request as *const _ as *const _),
+                size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
+                Some(buf.as_mut_ptr() as *mut _),
+                buf.len() as u32,
+                Some(&mut returned),
+                None,
+            )
+        };
+        if let Err(err) = read {
+            eprintln!("change journal stopped: {err}");
+            break;
+        }
+        let returned = returned as usize;
+        if returned < 8 {
+            continue;
+        }
+        usn = i64::from_le_bytes(buf[0..8].try_into().unwrap());
+        let changes = parse_usn_records(&buf[8..returned]);
+        unsaved = true;
+        if changes.is_empty() {
+            crate::write_index(&index).journal.1 = usn;
+        } else {
+            apply_changes(&changes, usn, &index);
+            if index.read().unwrap().ranks_stale() {
+                crate::rebuild_ranks(&index);
+            }
+            progress.entries.store(index.read().unwrap().live_len(), Ordering::Relaxed);
+            progress.generation.fetch_add(1, Ordering::Release);
+        }
+        // Let bursts of changes collect into one batch; no pause while
+        // catching up on a full buffer.
+        if returned < buf.len() / 2 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    progress.live.store(false, Ordering::Relaxed);
+}
+
+/// Parses USN_RECORD_V2 entries.
+fn parse_usn_records(mut b: &[u8]) -> Vec<Change> {
+    let mut out = Vec::new();
+    while b.len() >= 60 {
+        let len = le_u32(b, 0) as usize;
+        if len < 60 || len > b.len() {
+            break;
+        }
+        let r = &b[..len];
+        if le_u16(r, 4) == 2 {
+            let name_len = le_u16(r, 56) as usize;
+            let name_off = le_u16(r, 58) as usize;
+            if name_off + name_len <= len {
+                let units: Vec<u16> =
+                    (0..name_len / 2).map(|k| le_u16(r, name_off + k * 2)).collect();
+                out.push(Change {
+                    record: le_u64(r, 8) & RECORD_MASK,
+                    parent: le_u64(r, 16) & RECORD_MASK,
+                    reason: le_u32(r, 40),
+                    is_dir: le_u32(r, 52) & FILE_ATTRIBUTE_DIRECTORY != 0,
+                    name: String::from_utf16_lossy(&units).into_boxed_str(),
+                });
+            }
+        }
+        b = &b[len..];
+    }
+    out
+}
+
+fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>) {
+    // 1. Match changes against the index (read lock).
+    let ops: Vec<Op> = {
+        let idx = index.read().unwrap();
+        let id_of = |record: u64| {
+            idx.record_ids
+                .get(record as usize)
+                .copied()
+                .filter(|&id| id != NO_PARENT && !idx.entries[id as usize].deleted)
+        };
+        changes
+            .iter()
+            .filter_map(|c| {
+                let existing = id_of(c.record);
+                if c.reason & USN_REASON_FILE_DELETE != 0 {
+                    return existing.map(|id| Op::Delete { id, record: c.record });
+                }
+                // Changes under folders we do not index (NTFS metadata) are ignored.
+                let parent = id_of(c.parent)?;
+                let stat = idx.path(parent).join(&*c.name);
+                Some(match existing {
+                    Some(id) => {
+                        let e = &idx.entries[id as usize];
+                        let moved = e.parent != parent || *e.name != *c.name;
+                        Op::Update { id, rename: moved.then(|| (c.name.clone(), parent)), stat }
+                    }
+                    None => Op::Create {
+                        record: c.record,
+                        parent,
+                        name: c.name.clone(),
+                        is_dir: c.is_dir,
+                        stat,
+                    },
+                })
+            })
+            .collect()
+    };
+
+    // 2. Read sizes and times from disk (no lock held).
+    let meta = |path: &Path| -> (u64, i64) {
+        std::fs::symlink_metadata(path)
+            .map(|md| {
+                let modified = md
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs() as i64);
+                (md.len(), modified)
+            })
+            .unwrap_or((0, 0))
+    };
+    let metas: Vec<(u64, i64)> = ops
+        .iter()
+        .map(|op| match op {
+            Op::Update { stat, .. } | Op::Create { stat, .. } => meta(stat),
+            Op::Delete { .. } => (0, 0),
+        })
+        .collect();
+
+    // 3. Apply (write lock).
+    let mut idx = crate::write_index(index);
+    idx.journal.1 = usn;
+    for (op, (size, modified)) in ops.into_iter().zip(metas) {
+        match op {
+            Op::Delete { id, record } => {
+                idx.mark_deleted(id);
+                idx.record_ids[record as usize] = NO_PARENT;
+            }
+            Op::Update { id, rename, .. } => {
+                if let Some((name, parent)) = rename {
+                    idx.rename(id, name, parent);
+                }
+                idx.set_meta(id, size, modified);
+            }
+            Op::Create { record, parent, name, is_dir, .. } => {
+                let size = if is_dir { 0 } else { size };
+                let id = idx.push(Entry::new(name, parent, is_dir, size, modified));
+                let slot = record as usize;
+                if slot >= idx.record_ids.len() {
+                    idx.record_ids.resize(slot + 1, NO_PARENT);
+                }
+                idx.record_ids[slot] = id;
+            }
+        }
+    }
+}
