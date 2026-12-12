@@ -74,7 +74,7 @@ pub fn set(lang: Lang) {
     crate::settings::update(|s| s.lang = Some(lang.code().to_string()));
 }
 
-fn store(lang: Lang) {
+pub(crate) fn store(lang: Lang) {
     let ix = Lang::ALL.iter().position(|&l| l == lang).unwrap_or(0);
     LANG.store(ix as u8, Ordering::Relaxed);
     // gpui-component's own words (input context menu and the like).
@@ -154,18 +154,19 @@ pub struct Text {
     pub filter_exclude: &'static str,
     pub filter_enter: &'static str,
     pub filter_kind: &'static str,
-    pub filter_type: &'static str,
     pub filter_dupe: &'static str,
     pub hint_dupe: &'static str,
     /// How a filter's values are written: a line saying what it does,
     /// then `example|meaning` lines.
     pub help_kind: &'static str,
     pub help_ext: &'static str,
-    pub help_type: &'static str,
     pub help_path: &'static str,
     pub help_size: &'static str,
     pub help_date: &'static str,
     pub help_exclude: &'static str,
+    /// Under a filter being written: its value will do, or will not.
+    pub filter_add: &'static str,
+    pub filter_bad: &'static str,
 }
 
 const KO: Text = Text {
@@ -220,16 +221,16 @@ const KO: Text = Text {
     filter_exclude: "제외",
     filter_enter: "값을 입력하고 Enter",
     filter_kind: "종류",
-    filter_type: "파일·폴더만",
     filter_dupe: "중복 파일",
     hint_dupe: "이름과 크기가 같은 파일만",
-    help_kind: "확장자를 묶어서 파일 종류로 찾아요\n이미지|사진·그림 (jpg, png, heic, webp…)\n문서|pdf, 워드, 엑셀, 한글, txt…\n동영상|mp4, mkv, mov…\n음악|mp3, flac, wav…\n압축|zip, 7z, rar…\n프로그램|exe, msi, bat…\n코드|rs, py, js, html…\n이미지;동영상|여러 종류는 ; 로 이어요",
-    help_ext: "확장자로 찾아요 (점 없이)\npdf|PDF 파일\ndocx;xlsx|둘 중 하나 (; 로 이어요)",
-    help_type: "파일만, 또는 폴더만 보여요\n파일|파일만\n폴더|폴더만",
-    help_path: "파일이 들어 있는 폴더 경로로 찾아요\n문서|경로에 '문서'가 들어간 곳\nProgram Files|공백이 있어도 그대로 써요\nsrc\\main|폴더 안의 폴더 (\\ 또는 /)",
-    help_size: "파일 크기로 찾아요 (폴더 제외, 단위: b · kb · mb · gb · tb)\n>100mb|100MB보다 큰 파일\n<1kb|1KB보다 작은 파일\n100mb|100MB 이상\n10mb..1gb|10MB부터 1GB까지\nempty|빈 파일",
-    help_date: "마지막으로 수정한 날짜로 찾아요\n오늘 · 어제|그날 하루\n7일|최근 7일 (2주, 3개월, 1년도 돼요)\n2026-12-01|그날 하루\n2026-12 · 2026|그달, 그해\n>2026-01-01|그날 이후\n2025..2026-03|그 기간",
-    help_exclude: "이 단어가 들어간 이름은 빼요\n임시|이름에 '임시'가 있으면 제외",
+    help_kind: "파일 종류로 찾아요. 종류마다 확장자를 묶어 두었어요.\nkind:image|사진·그림 — jpg, png, gif, heic, webp, psd 등\nkind:document|문서 — pdf, docx, xlsx, pptx, hwp, txt 등\nkind:video|동영상 — mp4, mkv, avi, mov 등\nkind:audio|음악 — mp3, wav, flac, m4a 등\nkind:archive|압축 파일 — zip, rar, 7z, iso 등\nkind:program|프로그램 — exe, msi, bat, lnk 등\nkind:code|소스 코드 — rs, py, js, html, json 등\nkind:image;video|사진 또는 동영상 (; 로 여러 개, 띄어쓰기 없이)",
+    help_ext: "확장자로 찾아요. 점(.) 없이 써요.\next:pdf|확장자가 pdf인 파일\next:exe;pdf|exe 또는 pdf (; 로 여러 개, 띄어쓰기 없이)",
+    help_path: "전체 경로(폴더와 이름)에 이 글자가 들어간 파일과 폴더를 찾아요.\npath:downloads|경로에 downloads가 들어간 것\npath:\"program files\"|띄어쓰기가 있으면 따옴표로 감싸요\npath:src\\main|경로에 src\\main이 들어간 것 (\\ 와 / 모두 돼요)",
+    help_size: "파일 크기로 찾아요. 폴더는 빠져요. 단위: kb, mb, gb, tb (1kb = 1024바이트)\nsize:>100mb|100MB보다 큰 파일\nsize:<1kb|1KB보다 작은 파일\nsize:100mb|100MB 이상 (부등호가 없으면 '이상')\nsize:10mb..1gb|10MB 이상 1GB 이하\nsize:empty|크기가 0인 빈 파일",
+    help_date: "마지막으로 수정한 날짜로 찾아요.\ndm:today|오늘 수정한 것\ndm:yesterday|어제 수정한 것\ndm:7d|최근 7일 (d 일, w 주, m 달, y 년: 2w, 3m, 1y)\ndm:2026-12-01|그날 하루\ndm:2026-12|그달 한 달\ndm:2026|그해 1년\ndm:>=2026-01-01|그날부터 지금까지\ndm:2025..2026-03|2025년 1월부터 2026년 3월 말까지",
+    help_exclude: "이름에 이 글자가 들어간 것은 결과에서 빼요.\n-temp|이름에 temp가 들어간 것 제외",
+    filter_add: "Enter를 누르면 추가돼요",
+    filter_bad: "알 수 없는 값이에요. 아래 예시처럼 써 주세요",
 };
 
 const EN: Text = Text {
@@ -284,16 +285,16 @@ const EN: Text = Text {
     filter_exclude: "Exclude",
     filter_enter: "Type a value, then Enter",
     filter_kind: "Kind",
-    filter_type: "Files or folders",
     filter_dupe: "Duplicates",
     hint_dupe: "files sharing a name and size",
-    help_kind: "Files of a kind, by their extensions\nimage|photos and pictures (jpg, png, heic, webp…)\ndocument|pdf, Word, Excel, txt, md…\nvideo|mp4, mkv, mov…\naudio|mp3, flac, wav…\narchive|zip, 7z, rar…\nprogram|exe, msi, bat…\ncode|rs, py, js, html…\nimage;video|several kinds, joined with ;",
-    help_ext: "Files by extension, without the dot\npdf|PDF files\ndocx;xlsx|either one (joined with ;)",
-    help_type: "Only files, or only folders\nfile|files only\nfolder|folders only",
-    help_path: "By the folders a file is in\ndocuments|paths containing \"documents\"\nProgram Files|spaces are fine\nsrc\\main|a folder inside another (\\ or /)",
-    help_size: "By file size; folders have none. Units: b · kb · mb · gb · tb\n>100mb|bigger than 100 MB\n<1kb|smaller than 1 KB\n100mb|100 MB or more\n10mb..1gb|from 10 MB to 1 GB\nempty|empty files",
-    help_date: "By when a file was last changed\ntoday · yesterday|that day\n7d|the last 7 days (also 2w, 3m, 1y)\n2026-12-01|that day\n2026-12 · 2026|that month, that year\n>2026-01-01|after that day\n2025..2026-03|in between",
-    help_exclude: "Leave out names containing a word\ntemp|names with \"temp\" are left out",
+    help_kind: "Files of a kind: each kind groups its extensions.\nkind:image|pictures: jpg, png, gif, heic, webp, psd…\nkind:document|documents: pdf, docx, xlsx, pptx, txt…\nkind:video|videos: mp4, mkv, avi, mov…\nkind:audio|music: mp3, wav, flac, m4a…\nkind:archive|archives: zip, rar, 7z, iso…\nkind:program|programs: exe, msi, bat, lnk…\nkind:code|source code: rs, py, js, html, json…\nkind:image;video|pictures or videos (join with ;, no spaces)",
+    help_ext: "Files by extension, written without the dot.\next:pdf|files ending in .pdf\next:exe;pdf|exe or pdf (join with ;, no spaces)",
+    help_path: "Files and folders whose full path (folders and name) contains this text.\npath:downloads|paths containing \"downloads\"\npath:\"program files\"|put text with spaces in quotes\npath:src\\main|paths containing src\\main (\\ or /)",
+    help_size: "By file size; folders are left out. Units: kb, mb, gb, tb (1 kb = 1024 bytes)\nsize:>100mb|bigger than 100 MB\nsize:<1kb|smaller than 1 KB\nsize:100mb|100 MB or more (no sign means \"or more\")\nsize:10mb..1gb|from 10 MB to 1 GB\nsize:empty|empty files (0 bytes)",
+    help_date: "By the date it was last changed.\ndm:today|changed today\ndm:yesterday|changed yesterday\ndm:7d|the last 7 days (d days, w weeks, m months, y years: 2w, 3m, 1y)\ndm:2026-12-01|that day\ndm:2026-12|that month\ndm:2026|that year\ndm:>=2026-01-01|from that day on\ndm:2025..2026-03|from January 2025 to the end of March 2026",
+    help_exclude: "Leaves out names containing this text.\n-temp|names with \"temp\" are left out",
+    filter_add: "Press Enter to add it",
+    filter_bad: "Not a value this filter knows: write it like the examples",
 };
 
 const JA: Text = Text {
@@ -348,16 +349,16 @@ const JA: Text = Text {
     filter_exclude: "除外",
     filter_enter: "値を入力して Enter",
     filter_kind: "種類",
-    filter_type: "ファイル/フォルダー",
     filter_dupe: "重複ファイル",
     hint_dupe: "名前とサイズが同じファイル",
-    help_kind: "拡張子をまとめて種類で探します\n画像|写真・画像 (jpg, png, heic, webp…)\n文書|pdf, Word, Excel, txt…\n動画|mp4, mkv, mov…\n音楽|mp3, flac, wav…\n圧縮|zip, 7z, rar…\nプログラム|exe, msi, bat…\nコード|rs, py, js, html…\n画像;動画|複数は ; でつなぎます",
-    help_ext: "拡張子で探します (ドットなし)\npdf|PDF ファイル\ndocx;xlsx|どちらか (; でつなぐ)",
-    help_type: "ファイルだけ、またはフォルダーだけ\nファイル|ファイルのみ\nフォルダー|フォルダーのみ",
-    help_path: "ファイルがあるフォルダーのパスで探します\ndocuments|パスに documents を含む\nProgram Files|スペースもそのまま\nsrc\\main|フォルダーの中のフォルダー (\\ または /)",
-    help_size: "ファイルサイズで探します (フォルダーは除く、単位: b · kb · mb · gb · tb)\n>100mb|100 MB より大きい\n<1kb|1 KB より小さい\n100mb|100 MB 以上\n10mb..1gb|10 MB から 1 GB まで\nempty|空のファイル",
-    help_date: "最終更新日で探します\ntoday · yesterday|今日、昨日\n7d|過去7日 (2w, 3m, 1y も可)\n2026-12-01|その日\n2026-12 · 2026|その月、その年\n>2026-01-01|その日より後\n2025..2026-03|その期間",
-    help_exclude: "この語を含む名前を除きます\ntemp|名前に temp があれば除外",
+    help_kind: "ファイルの種類で探します。種類ごとに拡張子をまとめています。\nkind:image|画像 — jpg, png, gif, heic, webp, psd など\nkind:document|文書 — pdf, docx, xlsx, pptx, txt など\nkind:video|動画 — mp4, mkv, avi, mov など\nkind:audio|音楽 — mp3, wav, flac, m4a など\nkind:archive|圧縮ファイル — zip, rar, 7z, iso など\nkind:program|プログラム — exe, msi, bat, lnk など\nkind:code|ソースコード — rs, py, js, html, json など\nkind:image;video|画像または動画 (; でつなぐ、スペースなし)",
+    help_ext: "拡張子で探します。ドット (.) なしで書きます。\next:pdf|拡張子が pdf のファイル\next:exe;pdf|exe または pdf (; でつなぐ、スペースなし)",
+    help_path: "フルパス (フォルダーと名前) にこの文字を含むファイルとフォルダーを探します。\npath:downloads|パスに downloads を含む\npath:\"program files\"|スペースがあれば引用符で囲みます\npath:src\\main|パスに src\\main を含む (\\ も / も可)",
+    help_size: "ファイルサイズで探します。フォルダーは除きます。単位: kb, mb, gb, tb (1kb = 1024 バイト)\nsize:>100mb|100 MB より大きい\nsize:<1kb|1 KB より小さい\nsize:100mb|100 MB 以上 (記号なしは「以上」)\nsize:10mb..1gb|10 MB 以上 1 GB 以下\nsize:empty|サイズ 0 の空ファイル",
+    help_date: "最終更新日で探します。\ndm:today|今日更新\ndm:yesterday|昨日更新\ndm:7d|過去 7 日 (d 日, w 週, m 月, y 年: 2w, 3m, 1y)\ndm:2026-12-01|その日\ndm:2026-12|その月\ndm:2026|その年\ndm:>=2026-01-01|その日から今まで\ndm:2025..2026-03|2025 年 1 月から 2026 年 3 月末まで",
+    help_exclude: "名前にこの文字を含むものを結果から除きます。\n-temp|名前に temp を含むものを除外",
+    filter_add: "Enter で追加",
+    filter_bad: "この値は使えません。例のように書いてください",
 };
 
 const ZH: Text = Text {
@@ -412,16 +413,16 @@ const ZH: Text = Text {
     filter_exclude: "排除",
     filter_enter: "输入值后按 Enter",
     filter_kind: "类型",
-    filter_type: "文件或文件夹",
     filter_dupe: "重复文件",
     hint_dupe: "名称和大小相同的文件",
-    help_kind: "按扩展名归类查找\n图片|照片、图片 (jpg, png, heic, webp…)\n文档|pdf、Word、Excel、txt…\n视频|mp4, mkv, mov…\n音乐|mp3, flac, wav…\n压缩|zip, 7z, rar…\n程序|exe, msi, bat…\n代码|rs, py, js, html…\n图片;视频|多个类型用 ; 连接",
-    help_ext: "按扩展名查找 (不带点)\npdf|PDF 文件\ndocx;xlsx|任一 (用 ; 连接)",
-    help_type: "只看文件，或只看文件夹\n文件|仅文件\n文件夹|仅文件夹",
-    help_path: "按文件所在文件夹的路径查找\ndocuments|路径包含 documents\nProgram Files|空格照写\nsrc\\main|文件夹中的文件夹 (\\ 或 /)",
-    help_size: "按文件大小查找 (不含文件夹，单位: b · kb · mb · gb · tb)\n>100mb|大于 100 MB\n<1kb|小于 1 KB\n100mb|100 MB 及以上\n10mb..1gb|10 MB 到 1 GB\nempty|空文件",
-    help_date: "按最后修改日期查找\ntoday · yesterday|今天、昨天\n7d|最近 7 天 (也可 2w、3m、1y)\n2026-12-01|当天\n2026-12 · 2026|当月、当年\n>2026-01-01|该日之后\n2025..2026-03|期间",
-    help_exclude: "排除名称中含此词的文件\ntemp|名称含 temp 的排除",
+    help_kind: "按文件类型查找，每种类型包含一组扩展名。\nkind:image|图片：jpg, png, gif, heic, webp, psd 等\nkind:document|文档：pdf, docx, xlsx, pptx, txt 等\nkind:video|视频：mp4, mkv, avi, mov 等\nkind:audio|音乐：mp3, wav, flac, m4a 等\nkind:archive|压缩文件：zip, rar, 7z, iso 等\nkind:program|程序：exe, msi, bat, lnk 等\nkind:code|源代码：rs, py, js, html, json 等\nkind:image;video|图片或视频（用 ; 连接，不加空格）",
+    help_ext: "按扩展名查找，不带点 (.)。\next:pdf|扩展名为 pdf 的文件\next:exe;pdf|exe 或 pdf（用 ; 连接，不加空格）",
+    help_path: "查找完整路径（文件夹和名称）包含此文字的文件和文件夹。\npath:downloads|路径包含 downloads\npath:\"program files\"|含空格时加引号\npath:src\\main|路径包含 src\\main（\\ 或 / 均可）",
+    help_size: "按文件大小查找，不含文件夹。单位：kb, mb, gb, tb（1kb = 1024 字节）\nsize:>100mb|大于 100 MB\nsize:<1kb|小于 1 KB\nsize:100mb|100 MB 及以上（不写符号即“及以上”）\nsize:10mb..1gb|10 MB 到 1 GB\nsize:empty|大小为 0 的空文件",
+    help_date: "按最后修改日期查找。\ndm:today|今天修改\ndm:yesterday|昨天修改\ndm:7d|最近 7 天（d 天, w 周, m 月, y 年：2w, 3m, 1y）\ndm:2026-12-01|当天\ndm:2026-12|当月\ndm:2026|当年\ndm:>=2026-01-01|从该日至今\ndm:2025..2026-03|2025 年 1 月至 2026 年 3 月底",
+    help_exclude: "从结果中排除名称含此文字的项。\n-temp|排除名称含 temp 的项",
+    filter_add: "按 Enter 添加",
+    filter_bad: "无法识别该值，请按示例书写",
 };
 
 /// The current language's strings.

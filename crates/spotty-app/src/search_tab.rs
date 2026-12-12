@@ -157,8 +157,9 @@ impl SearchTab {
     }
 
     /// The filter waiting for its value (the text ends in `ext:`).
-    pub fn waiting(&self, cx: &App) -> Option<Kind> {
-        chips::waiting(&self.text(cx))
+    /// The filter being written at the end of the box, and its value.
+    pub fn editing(&self, cx: &App) -> Option<(Kind, chips::Value)> {
+        chips::editing(&self.text(cx))
     }
 
     pub fn menu_move(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -193,7 +194,7 @@ impl SearchTab {
         self.replace_last_word(kind.prefix(), window, cx);
     }
 
-    /// Esc while a filter waits for its value: it goes away.
+    /// Esc while a filter is being written: it goes away.
     pub fn cancel_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_last_word("", window, cx);
     }

@@ -133,6 +133,12 @@ fn normalize_path(s: &str) -> String {
     s.chars().map(|c| if c == '/' || c == '\\' { sep } else { c }).collect()
 }
 
+/// Whether a single filter (`size:>1mb`, `-temp`) means something; a
+/// half-written one (`size:>`, `kind:imag`) does not.
+pub fn is_filter(token: &str) -> bool {
+    !Query::parse(token).terms.is_empty()
+}
+
 impl Query {
     pub(crate) fn parse(query: &str) -> Query {
         Self::parse_at(query, Local::now())

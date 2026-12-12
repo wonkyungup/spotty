@@ -745,10 +745,13 @@ impl Spotty {
         if !input.read(cx).focus_handle(cx).is_focused(window) {
             return false;
         }
-        // A filter waiting for its value: Enter with no value does nothing
-        // (rather than open the selected file), Esc drops the filter.
-        if tab.read(cx).waiting(cx).is_some() {
+        // A filter being written: Enter adds it only when its value works
+        // (and never opens the selected file); Esc drops it.
+        if let Some((_, value)) = tab.read(cx).editing(cx) {
             match ks.key.as_str() {
+                "enter" if value == chips::Value::Good => {
+                    return tab.update(cx, |t, cx| t.chip_from_text(window, cx));
+                }
                 "enter" => {}
                 "escape" => tab.update(cx, |t, cx| t.cancel_waiting(window, cx)),
                 _ => return false,
@@ -999,9 +1002,9 @@ impl Spotty {
     /// filter waiting for its value.
     fn render_filter_popup(&self, tab: &Entity<SearchTab>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
-        let (menu, waiting) = {
+        let (menu, editing) = {
             let t = tab.read(cx);
-            (t.menu(cx), t.waiting(cx))
+            (t.menu(cx), t.editing(cx))
         };
         let panel = |width: f32| {
             v_flex()
@@ -1042,7 +1045,7 @@ impl Spotty {
                 );
             }
             list
-        } else if let Some(kind) = waiting {
+        } else if let Some((kind, value)) = editing {
             // What the filter does and how its values are written.
             let (what, examples) = kind.help();
             let mut rows = v_flex().px_2().pb_1().gap(px(2.));
@@ -1050,11 +1053,11 @@ impl Spotty {
                 rows = rows.child(
                     h_flex()
                         .gap_3()
-                        .child(div().w(px(130.)).flex_none().text_color(theme.ring).child(example))
+                        .child(div().w(px(170.)).flex_none().text_color(theme.ring).child(example))
                         .child(div().text_color(theme.muted_foreground).child(meaning)),
                 );
             }
-            panel(460.)
+            panel(560.)
                 .child(
                     h_flex()
                         .gap_2()
@@ -1062,7 +1065,14 @@ impl Spotty {
                         .pt_1()
                         .child(div().font_semibold().child(kind.label()))
                         .child(div().text_color(theme.ring).child(kind.prefix()))
-                        .child(div().ml_auto().text_xs().text_color(theme.muted_foreground).child(t().filter_enter)),
+                        .child({
+                            let (text, color) = match value {
+                                chips::Value::Missing => (t().filter_enter, theme.muted_foreground),
+                                chips::Value::Good => (t().filter_add, theme.ring),
+                                chips::Value::Bad => (t().filter_bad, theme.danger),
+                            };
+                            div().ml_auto().text_xs().text_color(color).child(text)
+                        }),
                 )
                 .child(div().px_2().pb_1().text_xs().text_color(theme.muted_foreground).child(what))
                 .child(rows)

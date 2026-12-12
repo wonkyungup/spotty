@@ -21,6 +21,7 @@ mod cache;
 #[cfg(windows)]
 mod ntfs;
 mod query;
+pub use query::is_filter;
 mod ranks;
 
 use ranks::Ranks;

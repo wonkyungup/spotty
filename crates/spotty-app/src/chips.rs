@@ -14,8 +14,6 @@ pub enum Kind {
     /// Kinds of file: images, documents, ...
     Category,
     Ext,
-    /// Files or folders only.
-    Type,
     Path,
     Size,
     Date,
@@ -24,10 +22,9 @@ pub enum Kind {
     Dupe,
 }
 
-pub const KINDS: [Kind; 8] = [
+pub const KINDS: [Kind; 7] = [
     Kind::Category,
     Kind::Ext,
-    Kind::Type,
     Kind::Path,
     Kind::Size,
     Kind::Date,
@@ -41,7 +38,6 @@ impl Kind {
         match self {
             Kind::Category => "kind:",
             Kind::Ext => "ext:",
-            Kind::Type => "type:",
             Kind::Path => "path:",
             Kind::Size => "size:",
             Kind::Date => "dm:",
@@ -54,7 +50,6 @@ impl Kind {
         match self {
             Kind::Category => t().filter_kind,
             Kind::Ext => t().filter_ext,
-            Kind::Type => t().filter_type,
             Kind::Path => t().filter_path,
             Kind::Size => t().filter_size,
             Kind::Date => t().filter_date,
@@ -63,12 +58,12 @@ impl Kind {
         }
     }
 
-    /// What the filter does, then examples of values with their meaning.
+    /// What the filter does, then examples as they are written
+    /// (`size:>100mb`) with their meaning.
     pub fn help(self) -> (&'static str, Vec<(&'static str, &'static str)>) {
         let text = match self {
             Kind::Category => t().help_kind,
             Kind::Ext => t().help_ext,
-            Kind::Type => t().help_type,
             Kind::Path => t().help_path,
             Kind::Size => t().help_size,
             Kind::Date => t().help_date,
@@ -93,7 +88,6 @@ impl Kind {
         let english: &[&str] = match self {
             Kind::Category => &["kind", "category"],
             Kind::Ext => &["ext", "extension"],
-            Kind::Type => &["type", "file", "folder"],
             Kind::Path => &["path", "folder"],
             Kind::Size => &["size"],
             Kind::Date => &["date", "dm", "modified"],
@@ -131,12 +125,11 @@ impl Chip {
     /// `ext:pdf`, `크기:>1mb`, `-temp`: a filter with a value, as a chip.
     pub fn from_token(token: &str) -> Option<Chip> {
         let lower = token.to_lowercase();
-        let kinds: [(&str, Kind); 13] = [
+        let kinds: [(&str, Kind); 12] = [
             ("dupe:", Kind::Dupe),
             ("중복:", Kind::Dupe),
             ("kind:", Kind::Category),
             ("종류:", Kind::Category),
-            ("type:", Kind::Type),
             ("ext:", Kind::Ext),
             ("path:", Kind::Path),
             ("size:", Kind::Size),
@@ -193,15 +186,41 @@ pub fn split(query: &str) -> (Vec<Chip>, String) {
     (chips, rest.join(" "))
 }
 
-/// The word being typed at the end of the text ("" after a space).
+/// The word being typed at the end of the text ("" after a space); a
+/// quoted part (`path:"program files"`) belongs to it.
 pub fn last_word(text: &str) -> &str {
-    text.rsplit(char::is_whitespace).next().unwrap_or("")
+    let mut quoted = false;
+    let mut start = 0;
+    for (i, ch) in text.char_indices() {
+        if ch == '"' {
+            quoted = !quoted;
+        } else if ch.is_whitespace() && !quoted {
+            start = i + ch.len_utf8();
+        }
+    }
+    &text[start..]
 }
 
-/// The filter waiting for its value: the text ends in its prefix.
-pub fn waiting(text: &str) -> Option<Kind> {
-    let word = last_word(text).to_lowercase();
-    KINDS.into_iter().find(|k| !k.bare() && word == k.prefix())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Value {
+    /// Only the prefix so far.
+    Missing,
+    /// Enter makes it a chip.
+    Good,
+    /// Not (yet) something the filter understands.
+    Bad,
+}
+
+/// The filter being written at the end of the text, and how its value is.
+pub fn editing(text: &str) -> Option<(Kind, Value)> {
+    let word = last_word(text);
+    let lower = word.to_lowercase();
+    if let Some(kind) = KINDS.into_iter().find(|k| !k.bare() && lower == k.prefix()) {
+        return Some((kind, Value::Missing));
+    }
+    let chip = Chip::from_token(word).filter(|c| !c.kind.bare())?;
+    let value = if spotty_index::is_filter(word) { Value::Good } else { Value::Bad };
+    Some((chip.kind, value))
 }
 
 #[cfg(test)]
@@ -223,13 +242,28 @@ mod tests {
         assert_eq!(chips.len(), 2);
         assert_eq!(rest, "report -old", "chips come first; the rest stays text");
         assert_eq!(last_word("report ext:"), "ext:");
-        assert_eq!(waiting("report ext:"), Some(Kind::Ext));
-        assert_eq!(waiting("report ext:p"), None);
-        assert_eq!(waiting("report -"), Some(Kind::Exclude));
-        for kind in KINDS {
-            if !kind.bare() {
+        assert_eq!(last_word("a path:\"program files\""), "path:\"program files\"");
+        assert_eq!(editing("report ext:"), Some((Kind::Ext, Value::Missing)));
+        assert_eq!(editing("report ext:exe;pdf"), Some((Kind::Ext, Value::Good)));
+        assert_eq!(editing("report size:>"), Some((Kind::Size, Value::Bad)));
+        assert_eq!(editing("report -"), Some((Kind::Exclude, Value::Missing)));
+        assert_eq!(editing("report"), None);
+    }
+
+    /// Every example the help shows, in every language, is a filter that
+    /// works when typed exactly as shown, and becomes one chip of its kind.
+    #[test]
+    fn every_example_works() {
+        for lang in crate::i18n::Lang::ALL {
+            crate::i18n::store(lang);
+            for kind in KINDS.into_iter().filter(|k| !k.bare()) {
                 let (what, examples) = kind.help();
-                assert!(!what.is_empty() && !examples.is_empty(), "{kind:?}");
+                assert!(!what.is_empty() && examples.len() >= 1, "{lang:?} {kind:?}");
+                for (example, meaning) in examples {
+                    assert!(!meaning.is_empty());
+                    assert_eq!(last_word(example), example, "{lang:?} {example} is one word");
+                    assert_eq!(editing(example), Some((kind, Value::Good)), "{lang:?} {example}");
+                }
             }
         }
     }

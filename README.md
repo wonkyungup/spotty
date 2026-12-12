@@ -26,7 +26,7 @@ Spotty keeps the **name of every file and folder on your drives** in memory and 
 - Results update as you type. Matching ignores case.
 - Separate words with spaces to find names that contain **all** of them, e.g. `report 2026 pdf`.
 - Spotty searches file and folder **names**, not their contents.
-- **Filters without the syntax**: type `/` in the search box for a menu of filters (kind, extension, files or folders, path, size, date modified, duplicates, exclude). Pick one with the arrow keys and Enter, or click it; the box waits for the value and explains, under it, what the filter does and how its values are written, with examples (`>100mb`: bigger than 100 MB). Esc drops it. Press Enter and the filter becomes a **chip** in front of your text. A filter typed by hand (`ext:pdf`) becomes a chip on Enter too. Click a chip's × to remove it, or press Backspace in an empty box to remove the last one. A second extension or kind chip joins the first (`pdf;docx`), since every filter must hold. **Duplicates** takes no value: picked, it is a chip at once.
+- **Filters without the syntax**: type `/` in the search box for a menu of filters (kind, extension, files or folders, path, size, date modified, duplicates, exclude). Pick one with the arrow keys and Enter, or click it; the box waits for the value and explains, under it, what the filter does, with examples written exactly as you type them (`size:>100mb`: bigger than 100 MB). While you type it tells you whether the value works; Enter adds the chip only when it does. Esc drops it. Press Enter and the filter becomes a **chip** in front of your text. A filter typed by hand (`ext:pdf`) becomes a chip on Enter too. Click a chip's × to remove it, or press Backspace in an empty box to remove the last one. A second extension or kind chip joins the first (`pdf;docx`), since every filter must hold. **Duplicates** takes no value: picked, it is a chip at once.
 
 | Write | Finds |
 |---|---|
@@ -36,7 +36,6 @@ Spotty keeps the **name of every file and folder on your drives** in memory and 
 | `ext:pdf` · `ext:pdf;docx` | files with one of these extensions |
 | `path:projects` · `src\main` | the full path contains it (a word with `\` or `/` is matched against paths) |
 | `kind:image` · `kind:document;video` | files of a kind: `image`, `document`, `video`, `audio`, `archive`, `program`, `code` (by extension) |
-| `type:file` · `type:folder` | only files, or only folders |
 | `dupe:` | files with the same name (case ignored) and size as another file, empty files aside |
 | `size:>100mb` · `size:<1kb` · `size:10mb..1gb` | files by size; `size:100mb` alone means that much or more, `size:empty` finds empty files |
 | `dm:today` · `dm:yesterday` · `dm:7d` · `dm:2w` · `dm:3m` · `dm:1y` | modified today, yesterday, or in the last 7 days, 2 weeks, 3 months, a year |
@@ -44,7 +43,7 @@ Spotty keeps the **name of every file and folder on your drives** in memory and 
 
 For example `invoice ext:pdf path:downloads -old`, or `ext:mp4 size:>1gb dm:<2025` for big old videos.
 
-Korean works too: `크기:>100mb`, `날짜:오늘`, `날짜:어제`, `날짜:7일`, `날짜:2주`, `날짜:3개월`, `날짜:1년`, `종류:사진`, `종류:문서`, `type:폴더`, `중복:`. Dates are in local time.
+Korean works too: `크기:>100mb`, `날짜:오늘`, `날짜:어제`, `날짜:7일`, `날짜:2주`, `날짜:3개월`, `날짜:1년`, `종류:사진`, `종류:문서`, `중복:`. Dates are in local time.
 
 ### Results
 - Columns: Name · Path · Date modified · Type · Size.
