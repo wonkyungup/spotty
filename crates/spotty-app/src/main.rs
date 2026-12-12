@@ -1,3 +1,7 @@
+// A window program: no console window next to it (debug builds keep one,
+// for panics and eprintln! while developing).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! Spotty: type a name, see every matching file instantly.
 //!
 //! Laid out like Windows Explorer without its navigation pane: tabs on top,
