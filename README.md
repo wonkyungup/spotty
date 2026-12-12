@@ -14,9 +14,10 @@ File Explorer search is slow, and Windows Search only covers the folders it has 
 Spotty keeps the **name of every file and folder on your drives** in memory and narrows the list down while you type.
 
 - **Fast indexing**: reads the NTFS Master File Table (MFT) directly, so the whole C: drive (about 1.6M entries) is indexed in 6–7 seconds.
-- **Every drive**: fixed disks and USB drives, all in one list. NTFS drives are read through their MFT; others (FAT, exFAT) are walked folder by folder.
+- **Your drives, your choice**: the system drive (C:) to begin with. The drive button in the toolbar lists the machine's fixed disks and USB drives by name, as Explorer does; tick the ones to search, all in one list. NTFS drives are read through their MFT; others (FAT, exFAT) are walked folder by folder.
 - **Instant restarts**: the index is saved to disk, so from the second launch on the list appears in under a second. A drive that changed too much while Spotty was closed, or was just plugged in, is read again in the background while the others are already searchable.
-- **Live updates**: files you create, delete or rename show up within about a second, by following the NTFS change journal (USN Journal).
+- **Live updates**: files you create, delete or rename show up within about a second, by following the NTFS change journal (USN Journal). Only what changed is put into the results, so even a build writing thousands of files costs little.
+- **Light on memory**: about 140 MB in Task Manager for 1.6M files. Every name is kept in one string, with no lowercase copies (case is ignored while comparing), and each entry takes 24 bytes.
 - **Smooth UI**: drawn on the GPU with [gpui](https://github.com/zed-industries/zed) and a virtual list, so millions of rows scroll and sort without stutter.
 
 ## Features
@@ -59,7 +60,8 @@ For example `invoice ext:pdf path:downloads -old`.
 - Dark, light, or follow the system setting.
 
 ### Picking up where you left off
-- The theme, language, window size and position, open tabs (with their searches and sort orders) and the details pane are restored on the next launch.
+- The theme, language, drives, window size and position, open tabs (with their searches and sort orders) and the details pane are restored on the next launch.
+- The window's place is saved the moment it closes (the X button, Alt+F4, or Ctrl+W on the last tab).
 - If the screen the window was on is gone, the window opens centred instead.
 
 ### Running in the background
@@ -81,7 +83,7 @@ For example `invoice ext:pdf path:downloads -old`.
 | Keys | Action |
 |---|---|
 | Ctrl+T | New tab |
-| Ctrl+W | Close tab |
+| Ctrl+W | Close tab (the last one closes the window) |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | ↑ ↓ / Page Up, Page Down | Move the selection (hold Shift to extend it) |
 | Ctrl+A | Select all (outside the search box) |
@@ -104,8 +106,8 @@ Everything lives in `%LOCALAPPDATA%\Spotty`.
 
 | Path | Contents |
 |---|---|
-| `settings.txt` | Language, theme, window, tabs, hotkey and background setting, one `key=value` per line. Safe to edit or delete. |
-| `index.bin` | The saved index of every NTFS drive (about 110 MB per 1.6M files). Safe to delete; it is rebuilt on the next launch. |
+| `settings.txt` | Language, theme, drives, window, tabs, hotkey and background setting, one `key=value` per line. Safe to edit or delete. |
+| `index.bin` | The saved index of the NTFS drives searched (about 70 MB per 1.6M files). Safe to delete; it is rebuilt on the next launch. |
 | `Logs\spotty.log` | How each run started and ended (last 200 lines). |
 | `Logs\crash.log` | Written if Spotty crashes. Please attach it when reporting a problem. |
 
@@ -138,7 +140,7 @@ To index only certain folders, pass them as arguments: `spotty.exe D:\Projects` 
 
 - macOS support (FSEvents)
 - Release builds and code signing
-- Drives plugged in while Spotty runs (for now: **Index again**, or restart)
+- Drives plugged in while Spotty runs: they appear in the drive button's list, but a drive that was searched and is unplugged is only dropped on the next start
 
 ## License
 
