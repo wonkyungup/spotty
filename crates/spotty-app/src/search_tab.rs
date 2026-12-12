@@ -30,8 +30,6 @@ pub struct SearchTab {
     pub chips: Vec<Chip>,
     /// The highlighted line of the `/` menu.
     menu_selected: usize,
-    /// The highlighted value button while a filter waits for its value.
-    preset_selected: usize,
     /// The sort of the latest search, from when it was started: a header
     /// click is noticed by comparing with it. (Compared with the sort of
     /// finished results instead, every redraw during a slow search started
@@ -75,7 +73,6 @@ impl SearchTab {
                 InputEvent::Change => {
                     let _ = input;
                     this.menu_selected = 0;
-                    this.preset_selected = 0;
                     this.update_query(cx);
                     this.run_search(true, cx);
                 }
@@ -105,7 +102,6 @@ impl SearchTab {
             query: String::new(),
             chips: Vec::new(),
             menu_selected: 0,
-            preset_selected: 0,
             requested_sort: None,
             stale: true,
             search_task: None,
@@ -165,50 +161,6 @@ impl SearchTab {
         chips::waiting(&self.text(cx))
     }
 
-    /// The value buttons of the filter waiting for its value, and the
-    /// highlighted one.
-    pub fn presets(&self, cx: &App) -> Option<(Kind, Vec<(String, String)>, usize)> {
-        let kind = self.waiting(cx)?;
-        let presets = kind.presets();
-        if presets.is_empty() {
-            return None;
-        }
-        let selected = self.preset_selected.min(presets.len() - 1);
-        Some((kind, presets, selected))
-    }
-
-    pub fn preset_move(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if let Some((_, presets, selected)) = self.presets(cx) {
-            let n = presets.len() as isize;
-            self.preset_selected = (selected as isize + delta).rem_euclid(n) as usize;
-            cx.notify();
-        }
-    }
-
-    /// A value button: the waiting filter becomes a chip with it.
-    pub fn use_preset(&mut self, kind: Kind, value: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.add_chip(Chip { kind, value });
-        self.replace_last_word("", window, cx);
-    }
-
-    /// Esc while a filter waits for its value: it goes away.
-    pub fn cancel_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.replace_last_word("", window, cx);
-    }
-
-    /// Every filter must hold, so a second extension or kind would find
-    /// nothing: it joins the first (pdf or docx) instead.
-    fn add_chip(&mut self, chip: Chip) {
-        let joins = matches!(chip.kind, Kind::Ext | Kind::Category);
-        match self.chips.iter_mut().find(|c| joins && c.kind == chip.kind) {
-            Some(first) => {
-                first.value.push(';');
-                first.value.push_str(&chip.value);
-            }
-            None => self.chips.push(chip),
-        }
-    }
-
     pub fn menu_move(&mut self, delta: isize, cx: &mut Context<Self>) {
         if let Some((kinds, selected)) = self.menu(cx) {
             let n = kinds.len() as isize;
@@ -231,7 +183,6 @@ impl SearchTab {
     /// Picks a filter from the `/` menu: its prefix waits for the value.
     pub fn pick(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         self.menu_selected = 0;
-        self.preset_selected = 0;
         if kind.bare() {
             if !self.chips.iter().any(|c| c.kind == kind) {
                 self.chips.push(Chip { kind, value: String::new() });
@@ -240,6 +191,11 @@ impl SearchTab {
             return;
         }
         self.replace_last_word(kind.prefix(), window, cx);
+    }
+
+    /// Esc while a filter waits for its value: it goes away.
+    pub fn cancel_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_last_word("", window, cx);
     }
 
     /// Esc in the `/` menu: the `/` word goes away.
@@ -252,7 +208,16 @@ impl SearchTab {
     pub fn chip_from_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let text = self.text(cx);
         let Some(chip) = Chip::from_token(chips::last_word(&text)) else { return false };
-        self.add_chip(chip);
+        // Every filter must hold, so a second extension or kind would find
+        // nothing: it joins the first (pdf or docx) instead.
+        let joins = matches!(chip.kind, Kind::Ext | Kind::Category);
+        match self.chips.iter_mut().find(|c| joins && c.kind == chip.kind) {
+            Some(ext) => {
+                ext.value.push(';');
+                ext.value.push_str(&chip.value);
+            }
+            None => self.chips.push(chip),
+        }
         let rest = text[..text.len() - chips::last_word(&text).len()].trim_end().to_string();
         let rest = if rest.is_empty() { rest } else { rest + " " };
         self.input.update(cx, |i, cx| i.set_value(rest, window, cx));

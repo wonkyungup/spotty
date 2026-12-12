@@ -7,8 +7,6 @@
 //! empty box removes the last chip. The search itself still sees one query:
 //! the chips' words followed by the text.
 
-use chrono::Datelike;
-
 use crate::i18n::t;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,41 +63,22 @@ impl Kind {
         }
     }
 
-    /// Examples of values.
-    pub fn hint(self) -> &'static str {
-        match self {
-            Kind::Category => t().hint_kind,
-            Kind::Ext => t().hint_ext,
-            Kind::Type => t().hint_type,
-            Kind::Path => t().hint_path,
-            Kind::Size => t().hint_size,
-            Kind::Date => t().hint_date,
-            Kind::Exclude => t().hint_exclude,
+    /// What the filter does, then examples of values with their meaning.
+    pub fn help(self) -> (&'static str, Vec<(&'static str, &'static str)>) {
+        let text = match self {
+            Kind::Category => t().help_kind,
+            Kind::Ext => t().help_ext,
+            Kind::Type => t().help_type,
+            Kind::Path => t().help_path,
+            Kind::Size => t().help_size,
+            Kind::Date => t().help_date,
+            Kind::Exclude => t().help_exclude,
             Kind::Dupe => t().hint_dupe,
-        }
-    }
-
-    /// Values offered as buttons while this filter waits for one: what each
-    /// button says, and the value it writes.
-    pub fn presets(self) -> Vec<(String, String)> {
-        let pair = |labels: &str, values: Vec<String>| -> Vec<(String, String)> {
-            labels.split(['|', '·']).map(|l| l.trim().to_string()).zip(values).collect()
         };
-        let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        match self {
-            Kind::Date => {
-                let year = chrono::Local::now().year().to_string();
-                pair(t().preset_dates, vec!["today".into(), "yesterday".into(), "7d".into(), "30d".into(), year])
-            }
-            Kind::Size => pair(t().preset_sizes, own(&["1mb", "100mb", "1gb", "empty"])),
-            // The hint already names the kinds, in the same order.
-            Kind::Category => pair(
-                t().hint_kind,
-                own(&["image", "document", "video", "audio", "archive", "program", "code"]),
-            ),
-            Kind::Type => pair(t().hint_type, own(&["file", "folder"])),
-            Kind::Ext | Kind::Path | Kind::Exclude | Kind::Dupe => Vec::new(),
-        }
+        let mut lines = text.lines();
+        let what = lines.next().unwrap_or("");
+        let examples = lines.filter_map(|l| l.split_once('|')).collect();
+        (what, examples)
     }
 
     /// Takes no value: picked, it is a chip at once.
@@ -139,22 +118,6 @@ pub struct Chip {
 }
 
 impl Chip {
-    /// The value as the chip shows it: a button's words for a value one
-    /// writes (`7d` reads "Last 7 days"), several joined by commas.
-    pub fn display(&self) -> String {
-        let presets = self.kind.presets();
-        self.value
-            .split(';')
-            .map(|v| {
-                presets
-                    .iter()
-                    .find(|(_, value)| value.eq_ignore_ascii_case(v))
-                    .map_or(v.to_string(), |(label, _)| label.clone())
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
     /// The words the query gets for this chip.
     pub fn token(&self) -> String {
         let value = if self.value.contains(char::is_whitespace) {
@@ -238,7 +201,7 @@ pub fn last_word(text: &str) -> &str {
 /// The filter waiting for its value: the text ends in its prefix.
 pub fn waiting(text: &str) -> Option<Kind> {
     let word = last_word(text).to_lowercase();
-    KINDS.into_iter().find(|k| *k != Kind::Exclude && !k.bare() && word == k.prefix())
+    KINDS.into_iter().find(|k| !k.bare() && word == k.prefix())
 }
 
 #[cfg(test)]
@@ -262,5 +225,12 @@ mod tests {
         assert_eq!(last_word("report ext:"), "ext:");
         assert_eq!(waiting("report ext:"), Some(Kind::Ext));
         assert_eq!(waiting("report ext:p"), None);
+        assert_eq!(waiting("report -"), Some(Kind::Exclude));
+        for kind in KINDS {
+            if !kind.bare() {
+                let (what, examples) = kind.help();
+                assert!(!what.is_empty() && !examples.is_empty(), "{kind:?}");
+            }
+        }
     }
 }

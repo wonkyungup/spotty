@@ -38,7 +38,6 @@ use gpui_component::theme::ThemeMode;
 use gpui_component::{ActiveTheme, Icon, IconName, Root, Sizable, StyledExt, h_flex, v_flex};
 use spotty_index::{Index, ScanProgress, default_roots, scan_in_background};
 
-use crate::chips::Kind;
 use crate::i18n::{Lang, t};
 use crate::palette::Palette;
 use crate::search_tab::{SearchTab, TabSeed};
@@ -746,15 +745,11 @@ impl Spotty {
         if !input.read(cx).focus_handle(cx).is_focused(window) {
             return false;
         }
-        // A filter waiting for its value: its value buttons.
-        if let Some((kind, presets, selected)) = tab.read(cx).presets(cx) {
+        // A filter waiting for its value: Enter with no value does nothing
+        // (rather than open the selected file), Esc drops the filter.
+        if tab.read(cx).waiting(cx).is_some() {
             match ks.key.as_str() {
-                "right" | "tab" => tab.update(cx, |t, cx| t.preset_move(1, cx)),
-                "left" => tab.update(cx, |t, cx| t.preset_move(-1, cx)),
-                "enter" => {
-                    let value = presets[selected].1.clone();
-                    tab.update(cx, |t, cx| t.use_preset(kind, value, window, cx))
-                }
+                "enter" => {}
                 "escape" => tab.update(cx, |t, cx| t.cancel_waiting(window, cx)),
                 _ => return false,
             }
@@ -984,7 +979,7 @@ impl Spotty {
                 .text_color(theme.accent_foreground)
                 .text_xs()
                 .child(div().opacity(0.7).child(chip.kind.label()))
-                .child(chip.display())
+                .child(chip.value.clone())
                 .child(
                     div()
                         .id(("chip-x", ix))
@@ -1004,16 +999,16 @@ impl Spotty {
     /// filter waiting for its value.
     fn render_filter_popup(&self, tab: &Entity<SearchTab>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
-        let (menu, waiting, presets) = {
+        let (menu, waiting) = {
             let t = tab.read(cx);
-            (t.menu(cx), t.waiting(cx), t.presets(cx))
+            (t.menu(cx), t.waiting(cx))
         };
-        let panel = || {
+        let panel = |width: f32| {
             v_flex()
                 .absolute()
                 .top_full()
                 .left(px(12.))
-                .w(px(420.))
+                .w(px(width))
                 .p_1()
                 .rounded(px(6.))
                 .border_1()
@@ -1024,7 +1019,7 @@ impl Spotty {
                 .text_sm()
         };
         let body = if let Some((kinds, selected)) = menu {
-            let mut list = panel().child(
+            let mut list = panel(240.).child(
                 div().px_2().py_1().text_xs().text_color(theme.muted_foreground).child(t().filter_title),
             );
             for (ix, kind) in kinds.into_iter().enumerate() {
@@ -1039,65 +1034,38 @@ impl Spotty {
                         .cursor_pointer()
                         .when(ix == selected, |d| d.bg(theme.list_active))
                         .hover(|d| d.bg(theme.list_active))
-                        .child(div().w(px(84.)).child(kind.label()))
-                        .child(div().w(px(44.)).text_color(theme.ring).child(kind.prefix()))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(kind.hint()))
+                        .child(div().w(px(110.)).child(kind.label()))
+                        .child(div().text_color(theme.ring).child(kind.prefix()))
                         .on_click(move |_, window, cx| {
                             tab.update(cx, |t, cx| t.pick(kind, window, cx)).ok();
                         }),
                 );
             }
             list
-        } else if let Some((kind, presets, selected)) = presets {
-            let mut buttons = h_flex().gap_1().flex_wrap().px_2().py_1();
-            for (ix, (label, value)) in presets.into_iter().enumerate() {
-                let tab = tab.downgrade();
-                buttons = buttons.child(
-                    div()
-                        .id(("preset", ix))
-                        .px_2()
-                        .py(px(2.))
-                        .rounded(px(10.))
-                        .border_1()
-                        .cursor_pointer()
-                        .map(|d| {
-                            if ix == selected {
-                                d.bg(theme.accent).text_color(theme.accent_foreground).border_color(theme.ring)
-                            } else {
-                                d.border_color(theme.border)
-                            }
-                        })
-                        .hover(|d| d.bg(theme.list_active))
-                        .child(label)
-                        .on_click(move |_, window, cx| {
-                            let value = value.clone();
-                            tab.update(cx, |t, cx| t.use_preset(kind, value, window, cx)).ok();
-                        }),
+        } else if let Some(kind) = waiting {
+            // What the filter does and how its values are written.
+            let (what, examples) = kind.help();
+            let mut rows = v_flex().px_2().pb_1().gap(px(2.));
+            for (example, meaning) in examples {
+                rows = rows.child(
+                    h_flex()
+                        .gap_3()
+                        .child(div().w(px(130.)).flex_none().text_color(theme.ring).child(example))
+                        .child(div().text_color(theme.muted_foreground).child(meaning)),
                 );
             }
-            panel()
-                .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(kind.label()))
-                .child(buttons)
-                .when(!matches!(kind, Kind::Category | Kind::Type), |d| {
-                    d.child(
-                        div()
-                            .px_2()
-                            .pb_1()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{}: {}", t().preset_custom, kind.hint())),
-                    )
-                })
-        } else if let Some(kind) = waiting {
-            panel().child(
-                h_flex()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .child(kind.label())
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(kind.hint()))
-                    .child(div().ml_auto().text_xs().text_color(theme.ring).child(t().filter_enter)),
-            )
+            panel(460.)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .px_2()
+                        .pt_1()
+                        .child(div().font_semibold().child(kind.label()))
+                        .child(div().text_color(theme.ring).child(kind.prefix()))
+                        .child(div().ml_auto().text_xs().text_color(theme.muted_foreground).child(t().filter_enter)),
+                )
+                .child(div().px_2().pb_1().text_xs().text_color(theme.muted_foreground).child(what))
+                .child(rows)
         } else {
             return None;
         };
