@@ -38,6 +38,7 @@ use gpui_component::theme::ThemeMode;
 use gpui_component::{ActiveTheme, Icon, IconName, Root, Sizable, StyledExt, h_flex, v_flex};
 use spotty_index::{Index, ScanProgress, default_roots, scan_in_background};
 
+use crate::chips::Kind;
 use crate::i18n::{Lang, t};
 use crate::palette::Palette;
 use crate::search_tab::{SearchTab, TabSeed};
@@ -745,6 +746,20 @@ impl Spotty {
         if !input.read(cx).focus_handle(cx).is_focused(window) {
             return false;
         }
+        // A filter waiting for its value: its value buttons.
+        if let Some((kind, presets, selected)) = tab.read(cx).presets(cx) {
+            match ks.key.as_str() {
+                "right" | "tab" => tab.update(cx, |t, cx| t.preset_move(1, cx)),
+                "left" => tab.update(cx, |t, cx| t.preset_move(-1, cx)),
+                "enter" => {
+                    let value = presets[selected].1.clone();
+                    tab.update(cx, |t, cx| t.use_preset(kind, value, window, cx))
+                }
+                "escape" => tab.update(cx, |t, cx| t.cancel_waiting(window, cx)),
+                _ => return false,
+            }
+            return true;
+        }
         let menu = tab.read(cx).menu(cx);
         match (menu, ks.key.as_str()) {
             (Some(_), "down") => tab.update(cx, |t, cx| t.menu_move(1, cx)),
@@ -969,7 +984,7 @@ impl Spotty {
                 .text_color(theme.accent_foreground)
                 .text_xs()
                 .child(div().opacity(0.7).child(chip.kind.label()))
-                .child(chip.value.clone())
+                .child(chip.display())
                 .child(
                     div()
                         .id(("chip-x", ix))
@@ -989,9 +1004,9 @@ impl Spotty {
     /// filter waiting for its value.
     fn render_filter_popup(&self, tab: &Entity<SearchTab>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
-        let (menu, waiting) = {
+        let (menu, waiting, presets) = {
             let t = tab.read(cx);
-            (t.menu(cx), t.waiting(cx))
+            (t.menu(cx), t.waiting(cx), t.presets(cx))
         };
         let panel = || {
             v_flex()
@@ -1033,6 +1048,46 @@ impl Spotty {
                 );
             }
             list
+        } else if let Some((kind, presets, selected)) = presets {
+            let mut buttons = h_flex().gap_1().flex_wrap().px_2().py_1();
+            for (ix, (label, value)) in presets.into_iter().enumerate() {
+                let tab = tab.downgrade();
+                buttons = buttons.child(
+                    div()
+                        .id(("preset", ix))
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .cursor_pointer()
+                        .map(|d| {
+                            if ix == selected {
+                                d.bg(theme.accent).text_color(theme.accent_foreground).border_color(theme.ring)
+                            } else {
+                                d.border_color(theme.border)
+                            }
+                        })
+                        .hover(|d| d.bg(theme.list_active))
+                        .child(label)
+                        .on_click(move |_, window, cx| {
+                            let value = value.clone();
+                            tab.update(cx, |t, cx| t.use_preset(kind, value, window, cx)).ok();
+                        }),
+                );
+            }
+            panel()
+                .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(kind.label()))
+                .child(buttons)
+                .when(!matches!(kind, Kind::Category | Kind::Type), |d| {
+                    d.child(
+                        div()
+                            .px_2()
+                            .pb_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{}: {}", t().preset_custom, kind.hint())),
+                    )
+                })
         } else if let Some(kind) = waiting {
             panel().child(
                 h_flex()

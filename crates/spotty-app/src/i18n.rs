@@ -164,6 +164,9 @@ pub struct Text {
     pub hint_type: &'static str,
     pub filter_dupe: &'static str,
     pub hint_dupe: &'static str,
+    pub preset_dates: &'static str,
+    pub preset_sizes: &'static str,
+    pub preset_custom: &'static str,
 }
 
 const KO: Text = Text {
@@ -228,6 +231,9 @@ const KO: Text = Text {
     hint_type: "파일 · 폴더",
     filter_dupe: "중복 파일",
     hint_dupe: "이름과 크기가 같은 파일만",
+    preset_dates: "오늘|어제|최근 7일|최근 30일|올해",
+    preset_sizes: "1MB 이상|100MB 이상|1GB 이상|빈 파일",
+    preset_custom: "직접 입력",
 };
 
 const EN: Text = Text {
@@ -292,6 +298,9 @@ const EN: Text = Text {
     hint_type: "file · folder",
     filter_dupe: "Duplicates",
     hint_dupe: "files sharing a name and size",
+    preset_dates: "Today|Yesterday|Last 7 days|Last 30 days|This year",
+    preset_sizes: "1 MB or more|100 MB or more|1 GB or more|Empty",
+    preset_custom: "Or type",
 };
 
 const JA: Text = Text {
@@ -356,6 +365,9 @@ const JA: Text = Text {
     hint_type: "ファイル · フォルダー",
     filter_dupe: "重複ファイル",
     hint_dupe: "名前とサイズが同じファイル",
+    preset_dates: "今日|昨日|過去7日|過去30日|今年",
+    preset_sizes: "1 MB以上|100 MB以上|1 GB以上|空のファイル",
+    preset_custom: "直接入力",
 };
 
 const ZH: Text = Text {
@@ -420,6 +432,9 @@ const ZH: Text = Text {
     hint_type: "文件 · 文件夹",
     filter_dupe: "重复文件",
     hint_dupe: "名称和大小相同的文件",
+    preset_dates: "今天|昨天|最近 7 天|最近 30 天|今年",
+    preset_sizes: "1 MB 以上|100 MB 以上|1 GB 以上|空文件",
+    preset_custom: "或直接输入",
 };
 
 /// The current language's strings.

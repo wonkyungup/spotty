@@ -7,6 +7,8 @@
 //! empty box removes the last chip. The search itself still sees one query:
 //! the chips' words followed by the text.
 
+use chrono::Datelike;
+
 use crate::i18n::t;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +79,29 @@ impl Kind {
         }
     }
 
+    /// Values offered as buttons while this filter waits for one: what each
+    /// button says, and the value it writes.
+    pub fn presets(self) -> Vec<(String, String)> {
+        let pair = |labels: &str, values: Vec<String>| -> Vec<(String, String)> {
+            labels.split(['|', '·']).map(|l| l.trim().to_string()).zip(values).collect()
+        };
+        let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        match self {
+            Kind::Date => {
+                let year = chrono::Local::now().year().to_string();
+                pair(t().preset_dates, vec!["today".into(), "yesterday".into(), "7d".into(), "30d".into(), year])
+            }
+            Kind::Size => pair(t().preset_sizes, own(&["1mb", "100mb", "1gb", "empty"])),
+            // The hint already names the kinds, in the same order.
+            Kind::Category => pair(
+                t().hint_kind,
+                own(&["image", "document", "video", "audio", "archive", "program", "code"]),
+            ),
+            Kind::Type => pair(t().hint_type, own(&["file", "folder"])),
+            Kind::Ext | Kind::Path | Kind::Exclude | Kind::Dupe => Vec::new(),
+        }
+    }
+
     /// Takes no value: picked, it is a chip at once.
     pub fn bare(self) -> bool {
         self == Kind::Dupe
@@ -114,6 +139,22 @@ pub struct Chip {
 }
 
 impl Chip {
+    /// The value as the chip shows it: a button's words for a value one
+    /// writes (`7d` reads "Last 7 days"), several joined by commas.
+    pub fn display(&self) -> String {
+        let presets = self.kind.presets();
+        self.value
+            .split(';')
+            .map(|v| {
+                presets
+                    .iter()
+                    .find(|(_, value)| value.eq_ignore_ascii_case(v))
+                    .map_or(v.to_string(), |(label, _)| label.clone())
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     /// The words the query gets for this chip.
     pub fn token(&self) -> String {
         let value = if self.value.contains(char::is_whitespace) {
