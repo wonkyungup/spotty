@@ -654,7 +654,13 @@ fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>, slot: usiz
                 let stat = idx.path(parent).join(&*c.name);
                 Some(match existing {
                     Some(id) => {
-                        let moved = idx.entries[id as usize].parent != parent || idx.name(id) != &*c.name;
+                        let e = &idx.entries[id as usize];
+                        // A drive root changes too (its record is its own
+                        // parent): it never moves. Nor does a folder into
+                        // itself, which would make the parents a loop.
+                        let moved = e.parent != NO_PARENT
+                            && (e.parent != parent || idx.name(id) != &*c.name)
+                            && !idx.within(parent, id);
                         Op::Update { id, rename: moved.then(|| (c.name.clone(), parent)), stat }
                     }
                     None => Op::Create {

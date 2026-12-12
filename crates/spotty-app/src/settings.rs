@@ -79,7 +79,12 @@ pub fn update(change: impl FnOnce(&mut Settings)) {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let _ = std::fs::write(path, settings.to_text());
+            // Written aside, then swapped in: an app ended while writing
+            // leaves the old settings, not an empty file.
+            let tmp = path.with_extension("txt.tmp");
+            if std::fs::write(&tmp, settings.to_text()).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
         }
     }
 }

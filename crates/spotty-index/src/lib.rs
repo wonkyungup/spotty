@@ -423,11 +423,27 @@ impl Index {
         self.ext_of(&self.entries[id as usize])
     }
 
+    /// Whether `id` is `folder` or somewhere inside it.
+    pub(crate) fn within(&self, id: EntryId, folder: EntryId) -> bool {
+        let mut cur = id;
+        // Bounded, so a damaged index cannot loop here.
+        for _ in 0..=self.entries.len() {
+            if cur == folder {
+                return true;
+            }
+            if cur == NO_PARENT {
+                return false;
+            }
+            cur = self.entries[cur as usize].parent;
+        }
+        true
+    }
+
     /// Full path of an entry, rebuilt from its parents.
     pub fn path(&self, id: EntryId) -> PathBuf {
         let mut parts = Vec::new();
         let mut cur = id;
-        while cur != NO_PARENT {
+        while cur != NO_PARENT && parts.len() <= self.entries.len() {
             let entry = &self.entries[cur as usize];
             parts.push(self.name_of(entry));
             cur = entry.parent;
@@ -921,6 +937,8 @@ mod tests {
             idx.mark_deleted(id);
         }
         assert_eq!(idx.extension(1), "PDF");
+        // A folder is never moved into itself or below itself.
+        assert!(idx.within(1, root) && idx.within(root, root) && !idx.within(root, 1));
 
         idx.ranks = Ranks::build(&idx);
         let mut all = idx.search("");

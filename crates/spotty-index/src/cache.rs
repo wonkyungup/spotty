@@ -199,6 +199,11 @@ pub(crate) fn load(path: &Path) -> io::Result<Index> {
         }
         let journal = (r.u64()?, r.u64()? as i64);
         let record_ids = r.u32s()?;
+        // A root that has a parent: saved by a version that could move a
+        // drive root into itself. Read the drive again.
+        if entries[root as usize].parent != NO_PARENT {
+            return Err(bad());
+        }
         volumes.push(Volume { letter, root, record_ids, journal });
     }
 
