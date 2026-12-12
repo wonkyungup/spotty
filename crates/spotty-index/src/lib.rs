@@ -871,6 +871,10 @@ mod tests {
         assert_eq!(idx.search("size:<2"), idx.search("notes"));
         assert_eq!(idx.search("dm:7d").len(), 5, "everything was just made");
         assert!(idx.search("dm:<2000").is_empty());
+        // Kinds and folders: .TXT and .md are documents; Alpha, beta, skip.
+        assert_eq!(idx.search("kind:document").len(), 2);
+        assert_eq!(idx.search("type:folder").len(), 3);
+        assert_eq!(idx.search("type:file").len(), 2);
         assert!(idx.search("\"final report\"").is_empty());
 
         // Entries added after the ranks were built still sort into place.
@@ -908,6 +912,14 @@ mod tests {
         assert_eq!(found(&idx, "ΕΛΛ"), ["Ελλάδα.TXT"]);
         assert_eq!(found(&idx, "ext:pdf;hwp"), ["Report.PDF", "한글.HWP"]);
         assert!(found(&idx, "ä.pdf").is_empty(), "letters an ASCII name cannot hold");
+        // Twins: the same name, case ignored, and size; not the empty file.
+        let twin = idx.push("report.pdf", root, false, 1, 9);
+        let empty = [idx.push("Other.txt", root, false, 0, 1), idx.push("other.TXT", root, false, 0, 1)];
+        assert_eq!(found(&idx, "dupe:"), ["Report.PDF", "report.pdf"]);
+        assert_eq!(found(&idx, "중복: ext:pdf").len(), 2);
+        for id in [twin, empty[0], empty[1]] {
+            idx.mark_deleted(id);
+        }
         assert_eq!(idx.extension(1), "PDF");
 
         idx.ranks = Ranks::build(&idx);
@@ -1035,7 +1047,7 @@ mod bench {
         let t = Instant::now();
         let all = idx.search("");
         println!("search all ({}): {:?}", all.len(), t.elapsed());
-        for q in ["name1a", "NAME", "_15", "ext:png", "zzz"] {
+        for q in ["name1a", "NAME", "_15", "ext:png", "zzz", "kind:image", "type:folder", "dupe:"] {
             let t = Instant::now();
             let n = idx.search(q).len();
             println!("search {q:?} ({n}): {:?}", t.elapsed());

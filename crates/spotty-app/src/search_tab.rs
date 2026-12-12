@@ -183,6 +183,13 @@ impl SearchTab {
     /// Picks a filter from the `/` menu: its prefix waits for the value.
     pub fn pick(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         self.menu_selected = 0;
+        if kind.bare() {
+            if !self.chips.iter().any(|c| c.kind == kind) {
+                self.chips.push(Chip { kind, value: String::new() });
+            }
+            self.replace_last_word("", window, cx);
+            return;
+        }
         self.replace_last_word(kind.prefix(), window, cx);
     }
 
@@ -196,9 +203,10 @@ impl SearchTab {
     pub fn chip_from_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let text = self.text(cx);
         let Some(chip) = Chip::from_token(chips::last_word(&text)) else { return false };
-        // Every filter must hold, so a second extension would find nothing:
-        // it joins the first (pdf or docx) instead.
-        match self.chips.iter_mut().find(|c| c.kind == Kind::Ext && chip.kind == Kind::Ext) {
+        // Every filter must hold, so a second extension or kind would find
+        // nothing: it joins the first (pdf or docx) instead.
+        let joins = matches!(chip.kind, Kind::Ext | Kind::Category);
+        match self.chips.iter_mut().find(|c| joins && c.kind == chip.kind) {
             Some(ext) => {
                 ext.value.push(';');
                 ext.value.push_str(&chip.value);

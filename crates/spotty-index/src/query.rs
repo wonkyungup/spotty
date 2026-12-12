@@ -12,8 +12,13 @@
 //!   long ago until now), `dm:2026-12-01`, `dm:2026-12`, `dm:2026`, with
 //!   `>`, `<` or `a..b` too: by date modified, in local time
 //!
+//! - `kind:image` (also `document`, `video`, `audio`, `archive`, `program`,
+//!   `code`; several with `;`): files with one of that kind's extensions
+//! - `type:file`, `type:folder`: only files, or only folders
+//! - `dupe:`: files whose name (case ignored) and size another file shares
+//!
 //! Korean works as well: `크기:`, `날짜:`, `오늘`, `어제`, `7일`, `2주`,
-//! `3개월`, `1년`.
+//! `3개월`, `1년`, `종류:이미지`, `종류:문서`, `type:폴더`.
 
 use chrono::{DateTime, Local, Months, NaiveDate, TimeZone};
 use rayon::prelude::*;
@@ -29,6 +34,55 @@ enum Filter {
     Size(u64, u64),
     /// Modification time in Unix seconds: from (inclusive) to (exclusive).
     Modified(i64, i64),
+    /// Folders (true) or files (false) only.
+    Dir(bool),
+    /// Files with the same name and size as another.
+    Dupe,
+}
+
+/// Kinds of file, by extension: what `kind:` offers, with the words that
+/// name each (English, Korean, Japanese, Chinese).
+const KINDS: &[(&[&str], &[&str])] = &[
+    (
+        &["image", "images", "photo", "picture", "이미지", "사진", "그림", "画像", "写真", "图片", "照片"],
+        &["jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "tif", "tiff", "svg", "ico", "avif", "raw", "cr2", "cr3", "nef", "arw", "dng", "psd"],
+    ),
+    (
+        &["video", "videos", "movie", "동영상", "영상", "비디오", "動画", "ビデオ", "视频"],
+        &["mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg", "ts", "m2ts", "3gp"],
+    ),
+    (
+        &["audio", "music", "sound", "음악", "오디오", "소리", "音楽", "オーディオ", "音乐", "音频"],
+        &["mp3", "wav", "flac", "aac", "m4a", "ogg", "wma", "opus", "mid", "midi", "aiff"],
+    ),
+    (
+        &["document", "documents", "doc", "docs", "문서", "文書", "ドキュメント", "文档"],
+        &["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "hwp", "hwpx", "txt", "rtf", "odt", "ods", "odp", "csv", "md", "epub", "pages", "numbers", "key"],
+    ),
+    (
+        &["archive", "archives", "zip", "compressed", "압축", "圧縮", "アーカイブ", "压缩"],
+        &["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "zst", "cab", "iso", "alz", "egg"],
+    ),
+    (
+        &["program", "programs", "app", "exe", "executable", "프로그램", "실행", "실행파일", "앱", "プログラム", "アプリ", "程序", "应用"],
+        &["exe", "msi", "msix", "appx", "bat", "cmd", "ps1", "com", "lnk"],
+    ),
+    (
+        &["code", "source", "코드", "소스", "コード", "ソース", "代码", "源码"],
+        &["rs", "c", "cc", "cpp", "h", "hpp", "cs", "java", "kt", "py", "js", "mjs", "ts", "jsx", "tsx", "go", "rb", "php", "swift", "html", "css", "scss", "json", "toml", "yaml", "yml", "xml", "sql", "sh", "vue", "dart", "lua"],
+    ),
+];
+
+/// `image;video`: every extension of those kinds. None if a word is not a kind.
+fn kind_exts(v: &str) -> Option<Vec<String>> {
+    let mut exts: Vec<String> = Vec::new();
+    for word in v.split([';', ',']).filter(|w| !w.is_empty()) {
+        let (_, list) = KINDS.iter().find(|(names, _)| names.contains(&word))?;
+        exts.extend(list.iter().map(|e| e.to_string()));
+    }
+    exts.sort();
+    exts.dedup();
+    (!exts.is_empty()).then_some(exts)
 }
 
 #[derive(Debug, PartialEq)]
@@ -112,6 +166,17 @@ impl Query {
                     continue;
                 }
                 Filter::Path(normalize_path(path))
+            } else if strip_any(&lower, &["dupe:", "중복:"]).is_some() {
+                Filter::Dupe
+            } else if let Some(v) = strip_any(&lower, &["kind:", "종류:"]) {
+                let Some(exts) = kind_exts(v) else { continue };
+                Filter::Ext(exts)
+            } else if let Some(v) = lower.strip_prefix("type:") {
+                match v {
+                    "folder" | "folders" | "dir" | "폴더" | "フォルダー" | "文件夹" => Filter::Dir(true),
+                    "file" | "files" | "파일" | "ファイル" | "文件" => Filter::Dir(false),
+                    _ => continue,
+                }
             } else if let Some(v) = strip_any(&lower, &["size:", "크기:"]) {
                 // Half-typed values match everything until they make sense.
                 let Some((from, to)) = parse_size(v) else { continue };
@@ -133,6 +198,10 @@ impl Query {
 
     fn needs_paths(&self) -> bool {
         self.terms.iter().any(|t| matches!(t.filter, Filter::Path(_)))
+    }
+
+    fn needs_dupes(&self) -> bool {
+        self.terms.iter().any(|t| t.filter == Filter::Dupe)
     }
 
     /// `dm:today` and `dm:7d` move with the clock.
@@ -296,7 +365,14 @@ fn join(folder: &str, name: &str) -> String {
 }
 
 impl Term {
-    fn matches(&self, idx: &Index, e: &Entry, folders: Option<&FolderPaths>) -> bool {
+    fn matches(
+        &self,
+        idx: &Index,
+        id: EntryId,
+        e: &Entry,
+        folders: Option<&FolderPaths>,
+        dupes: Option<&[u64]>,
+    ) -> bool {
         let hit = match &self.filter {
             Filter::Name(t) => idx.name_contains(e, t),
             Filter::Ext(exts) => {
@@ -313,8 +389,44 @@ impl Term {
             Filter::Size(from, to) => !e.is_dir() && (*from..*to).contains(&e.size),
             // 0: the time is unknown.
             Filter::Modified(from, to) => e.modified != 0 && (*from..*to).contains(&(e.modified as i64)),
+            Filter::Dir(want) => e.is_dir() == *want,
+            Filter::Dupe => dupes.is_some_and(|d| d[id as usize / 64] & (1 << (id % 64)) != 0),
         };
         hit != self.negated
+    }
+}
+
+/// A name's hash with case ignored, without lowercasing it.
+fn lower_hash(name: &str) -> u64 {
+    let mix = |h: u64, c: u64| (h.rotate_left(5) ^ c).wrapping_mul(0x517c_c1b7_2722_0a95);
+    if name.is_ascii() {
+        name.bytes().fold(0, |h, b| mix(h, b.to_ascii_lowercase() as u64))
+    } else {
+        name.chars().flat_map(char::to_lowercase).fold(0, |h, c| mix(h, c as u64))
+    }
+}
+
+impl Index {
+    /// One bit per entry: files with the same name (case ignored) and size
+    /// as another file. Empty files are left out: they would all be twins.
+    fn duplicates(&self) -> Vec<u64> {
+        let mut keyed: Vec<(u64, u64, EntryId)> = self
+            .entries
+            .par_iter()
+            .enumerate()
+            .filter(|(_, e)| !e.is_dir() && !e.deleted() && e.parent != NO_PARENT && e.size > 0)
+            .map(|(i, e)| (e.size, lower_hash(self.name_of(e)), i as EntryId))
+            .collect();
+        keyed.par_sort_unstable();
+        let mut bits = vec![0u64; self.entries.len().div_ceil(64)];
+        for twins in keyed.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+            if twins.len() > 1 {
+                for &(_, _, id) in twins {
+                    bits[id as usize / 64] |= 1 << (id % 64);
+                }
+            }
+        }
+        bits
     }
 }
 
@@ -342,7 +454,8 @@ impl Index {
         let query = Query::parse(query);
         // Dates like today or 7d move with the clock, for entries that did
         // not change too.
-        if changed.len() > 50_000 || query.needs_paths() || query.has_dates() {
+        // Whether a file has a twin depends on the others too.
+        if changed.len() > 50_000 || query.needs_paths() || query.has_dates() || query.needs_dupes() {
             return false;
         }
         if changed.is_empty() {
@@ -375,7 +488,9 @@ impl Index {
             .into_iter()
             .filter(|&id| {
                 let e = &self.entries[id as usize];
-                e.parent != NO_PARENT && !e.deleted() && query.terms.iter().all(|t| t.matches(self, e, None))
+                e.parent != NO_PARENT
+                    && !e.deleted()
+                    && query.terms.iter().all(|t| t.matches(self, id, e, None, None))
             })
             .map(rank)
             .collect();
@@ -403,15 +518,17 @@ impl Index {
         let query = Query::parse(query);
         let folders = query.needs_paths().then(|| FolderPaths::build(self));
         let folders = folders.as_ref();
+        let dupes = query.needs_dupes().then(|| self.duplicates());
+        let dupes = dupes.as_deref();
         let mut hits: Vec<EntryId> = self
             .entries
             .par_iter()
             .enumerate()
-            .filter(|(_, e)| {
+            .filter(|(i, e)| {
                 // Roots carry a full path as their name; skip them.
                 e.parent != NO_PARENT
                     && !e.deleted()
-                    && query.terms.iter().all(|t| t.matches(self, e, folders))
+                    && query.terms.iter().all(|t| t.matches(self, *i as EntryId, e, folders, dupes))
             })
             .map(|(i, _)| i as EntryId)
             .collect();
@@ -439,6 +556,20 @@ mod tests {
         );
         // Half-typed filters and a lone "-" match everything.
         assert!(Query::parse("ext: path: -").terms.is_empty());
+    }
+
+    #[test]
+    fn kinds_and_types() {
+        let filter = |q: &str| Query::parse(q).terms.into_iter().next().map(|t| t.filter);
+        let Some(Filter::Ext(images)) = filter("kind:image") else { panic!() };
+        assert!(images.contains(&"jpg".to_string()) && images.contains(&"heic".to_string()));
+        assert_eq!(filter("종류:사진"), filter("kind:IMAGE"));
+        let Some(Filter::Ext(both)) = filter("kind:image;video") else { panic!() };
+        assert!(both.contains(&"mp4".to_string()) && both.contains(&"png".to_string()));
+        assert_eq!(filter("kind:ima"), None, "still being typed");
+        assert_eq!(filter("type:folder"), Some(Filter::Dir(true)));
+        assert_eq!(filter("type:파일"), Some(Filter::Dir(false)));
+        assert_eq!(filter("type:"), None);
     }
 
     #[test]

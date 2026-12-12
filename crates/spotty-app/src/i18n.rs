@@ -158,6 +158,12 @@ pub struct Text {
     pub hint_date: &'static str,
     pub hint_exclude: &'static str,
     pub filter_enter: &'static str,
+    pub filter_kind: &'static str,
+    pub filter_type: &'static str,
+    pub hint_kind: &'static str,
+    pub hint_type: &'static str,
+    pub filter_dupe: &'static str,
+    pub hint_dupe: &'static str,
 }
 
 const KO: Text = Text {
@@ -216,6 +222,12 @@ const KO: Text = Text {
     hint_date: "오늘 · 어제 · 7일 · 2026-12 · >2026-01-01",
     hint_exclude: "이 단어가 들어간 이름은 빼요",
     filter_enter: "값을 입력하고 Enter",
+    filter_kind: "종류",
+    filter_type: "파일·폴더만",
+    hint_kind: "이미지 · 문서 · 동영상 · 음악 · 압축 · 프로그램 · 코드",
+    hint_type: "파일 · 폴더",
+    filter_dupe: "중복 파일",
+    hint_dupe: "이름과 크기가 같은 파일만",
 };
 
 const EN: Text = Text {
@@ -274,6 +286,12 @@ const EN: Text = Text {
     hint_date: "today · yesterday · 7d · 2026-12 · >2026-01-01",
     hint_exclude: "leave out names with this word",
     filter_enter: "Type a value, then Enter",
+    filter_kind: "Kind",
+    filter_type: "Files or folders",
+    hint_kind: "image · document · video · audio · archive · program · code",
+    hint_type: "file · folder",
+    filter_dupe: "Duplicates",
+    hint_dupe: "files sharing a name and size",
 };
 
 const JA: Text = Text {
@@ -332,6 +350,12 @@ const JA: Text = Text {
     hint_date: "today · yesterday · 7d · 2026-12 · >2026-01-01",
     hint_exclude: "この語を含む名前を除く",
     filter_enter: "値を入力して Enter",
+    filter_kind: "種類",
+    filter_type: "ファイル/フォルダー",
+    hint_kind: "画像 · 文書 · 動画 · 音楽 · 圧縮 · プログラム · コード",
+    hint_type: "ファイル · フォルダー",
+    filter_dupe: "重複ファイル",
+    hint_dupe: "名前とサイズが同じファイル",
 };
 
 const ZH: Text = Text {
@@ -390,6 +414,12 @@ const ZH: Text = Text {
     hint_date: "today · yesterday · 7d · 2026-12 · >2026-01-01",
     hint_exclude: "排除包含此词的名称",
     filter_enter: "输入值后按 Enter",
+    filter_kind: "类型",
+    filter_type: "文件或文件夹",
+    hint_kind: "图片 · 文档 · 视频 · 音乐 · 压缩 · 程序 · 代码",
+    hint_type: "文件 · 文件夹",
+    filter_dupe: "重复文件",
+    hint_dupe: "名称和大小相同的文件",
 };
 
 /// The current language's strings.

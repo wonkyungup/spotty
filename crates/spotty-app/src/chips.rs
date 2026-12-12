@@ -11,46 +11,75 @@ use crate::i18n::t;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// Kinds of file: images, documents, ...
+    Category,
     Ext,
+    /// Files or folders only.
+    Type,
     Path,
     Size,
     Date,
     Exclude,
+    /// Files with a twin: no value.
+    Dupe,
 }
 
-pub const KINDS: [Kind; 5] = [Kind::Ext, Kind::Path, Kind::Size, Kind::Date, Kind::Exclude];
+pub const KINDS: [Kind; 8] = [
+    Kind::Category,
+    Kind::Ext,
+    Kind::Type,
+    Kind::Path,
+    Kind::Size,
+    Kind::Date,
+    Kind::Dupe,
+    Kind::Exclude,
+];
 
 impl Kind {
     /// What is written in the query.
     pub fn prefix(self) -> &'static str {
         match self {
+            Kind::Category => "kind:",
             Kind::Ext => "ext:",
+            Kind::Type => "type:",
             Kind::Path => "path:",
             Kind::Size => "size:",
             Kind::Date => "dm:",
             Kind::Exclude => "-",
+            Kind::Dupe => "dupe:",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
+            Kind::Category => t().filter_kind,
             Kind::Ext => t().filter_ext,
+            Kind::Type => t().filter_type,
             Kind::Path => t().filter_path,
             Kind::Size => t().filter_size,
             Kind::Date => t().filter_date,
             Kind::Exclude => t().filter_exclude,
+            Kind::Dupe => t().filter_dupe,
         }
     }
 
     /// Examples of values.
     pub fn hint(self) -> &'static str {
         match self {
+            Kind::Category => t().hint_kind,
             Kind::Ext => t().hint_ext,
+            Kind::Type => t().hint_type,
             Kind::Path => t().hint_path,
             Kind::Size => t().hint_size,
             Kind::Date => t().hint_date,
             Kind::Exclude => t().hint_exclude,
+            Kind::Dupe => t().hint_dupe,
         }
+    }
+
+    /// Takes no value: picked, it is a chip at once.
+    pub fn bare(self) -> bool {
+        self == Kind::Dupe
     }
 
     /// Whether `/typed` picks this filter: by its name in the current
@@ -58,11 +87,14 @@ impl Kind {
     fn matches(self, typed: &str) -> bool {
         let typed = typed.to_lowercase();
         let english: &[&str] = match self {
-            Kind::Ext => &["ext", "extension", "type"],
+            Kind::Category => &["kind", "category"],
+            Kind::Ext => &["ext", "extension"],
+            Kind::Type => &["type", "file", "folder"],
             Kind::Path => &["path", "folder"],
             Kind::Size => &["size"],
             Kind::Date => &["date", "dm", "modified"],
             Kind::Exclude => &["exclude", "not", "-"],
+            Kind::Dupe => &["dupe", "duplicate", "same"],
         };
         typed.is_empty()
             || self.label().to_lowercase().starts_with(&typed)
@@ -95,7 +127,12 @@ impl Chip {
     /// `ext:pdf`, `크기:>1mb`, `-temp`: a filter with a value, as a chip.
     pub fn from_token(token: &str) -> Option<Chip> {
         let lower = token.to_lowercase();
-        let kinds: [(&str, Kind); 8] = [
+        let kinds: [(&str, Kind); 13] = [
+            ("dupe:", Kind::Dupe),
+            ("중복:", Kind::Dupe),
+            ("kind:", Kind::Category),
+            ("종류:", Kind::Category),
+            ("type:", Kind::Type),
             ("ext:", Kind::Ext),
             ("path:", Kind::Path),
             ("size:", Kind::Size),
@@ -109,7 +146,7 @@ impl Chip {
         // The prefix is ASCII or the same length lowercased: cut the original.
         let value = token[prefix.len()..].trim_matches('"').to_string();
         // `-` alone, or `--x`: not a filter.
-        if value.is_empty() || (kind == Kind::Exclude && value.starts_with('-')) {
+        if (value.is_empty() && !kind.bare()) || (kind == Kind::Exclude && value.starts_with('-')) {
             return None;
         }
         Some(Chip { kind, value })
@@ -160,7 +197,7 @@ pub fn last_word(text: &str) -> &str {
 /// The filter waiting for its value: the text ends in its prefix.
 pub fn waiting(text: &str) -> Option<Kind> {
     let word = last_word(text).to_lowercase();
-    KINDS.into_iter().find(|k| *k != Kind::Exclude && word == k.prefix())
+    KINDS.into_iter().find(|k| *k != Kind::Exclude && !k.bare() && word == k.prefix())
 }
 
 #[cfg(test)]
