@@ -10,17 +10,21 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, RwLockWriteGuard, TryLockError};
-use std::time::UNIX_EPOCH;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod cache;
+mod live;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod ntfs;
 mod query;
+mod walk;
 pub use query::is_filter;
 mod ranks;
 
@@ -151,8 +155,9 @@ pub struct Index {
     /// `changes.len()` of `change_seq` changes (see [`Index::update_results`]).
     changes: Vec<EntryId>,
     change_seq: u64,
-    /// The NTFS drives read through their MFT, whose change journals are followed.
-    #[cfg(windows)]
+    /// The NTFS drives read through their MFT, whose change journals are
+    /// followed (Windows); the disk whose FSEvents history is followed (macOS).
+    #[cfg(any(windows, target_os = "macos"))]
     volumes: Vec<Volume>,
 }
 
@@ -168,6 +173,20 @@ pub(crate) struct Volume {
     pub(crate) record_ids: Vec<EntryId>,
     /// Change journal id and the position the index is in step with.
     pub(crate) journal: (u64, i64),
+}
+
+/// The whole disk (`/`), saved with where its FSEvents history was.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Default)]
+pub(crate) struct Volume {
+    /// The `/` entry.
+    pub(crate) root: EntryId,
+    /// Which event history `event_id` belongs to.
+    pub(crate) history: [u8; 16],
+    /// The last event the index is in step with.
+    pub(crate) event_id: u64,
+    /// The macOS build the index was made on.
+    pub(crate) system: String,
 }
 
 impl Index {
@@ -347,6 +366,7 @@ impl Index {
     }
 
     /// The root each entry lives under (for roots, themselves).
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn roots_of(&self) -> Vec<EntryId> {
         let n = self.entries.len();
         let mut root = vec![NO_PARENT; n];
@@ -385,7 +405,9 @@ impl Index {
         }
     }
 
-    /// Renames or moves an entry in place.
+    /// Renames or moves an entry in place (live changes read folders again
+    /// instead on macOS).
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn rename(&mut self, id: EntryId, name: &str, parent: EntryId) {
         self.ranks.invalidate(id);
         let (start, name_len, flags) = self.store_name(name);
@@ -425,6 +447,7 @@ impl Index {
     }
 
     /// Whether `id` is `folder` or somewhere inside it.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn within(&self, id: EntryId, folder: EntryId) -> bool {
         let mut cur = id;
         // Bounded, so a damaged index cannot loop here.
@@ -548,15 +571,28 @@ fn start_scan(
             // would be read back for the whole drive.
             #[cfg(windows)]
             let drives = roots.iter().all(|r| is_drive_root(r));
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            let drives = macos::is_whole_disk(&roots);
+            #[cfg(not(any(windows, target_os = "macos")))]
             let drives = false;
+            // Changes from here on are replayed after the scan.
+            #[cfg(target_os = "macos")]
+            let since = macos::current_event_id();
             // Saved drives plus what changed since: shown at once, while the
             // drives that were not saved are read in the background.
             let mut todo = roots.clone();
             let mut shown = false;
             #[cfg(windows)]
-            if use_cache && drives {
-                if let Some(rest) = ntfs::load_cached(&roots, &index, &p) {
+            let cached = use_cache && drives;
+            #[cfg(windows)]
+            let load_cached = |roots: &[PathBuf]| ntfs::load_cached(roots, &index, &p);
+            #[cfg(target_os = "macos")]
+            let cached = use_cache && drives;
+            #[cfg(target_os = "macos")]
+            let load_cached = |roots: &[PathBuf]| macos::load_cached(roots, &excluded, &index, &p);
+            #[cfg(any(windows, target_os = "macos"))]
+            if cached {
+                if let Some(rest) = load_cached(&roots) {
                     p.used_mft.store(true, Ordering::Relaxed);
                     p.done.store(true, Ordering::Release);
                     log(&format!("index: {}", index.read().unwrap().memory_report()));
@@ -578,7 +614,7 @@ fn start_scan(
                         Err(err) => eprintln!("MFT scan of {} failed ({err}); walking folders", root.display()),
                     }
                 }
-                scan_root(&root, &excluded, &index, &p);
+                walk::scan_root(&root, &excluded, &index, &p);
             }
             {
                 let mut idx = write_index(&index);
@@ -599,9 +635,21 @@ fn start_scan(
             // Save a fresh scan so the next start is instant.
             #[cfg(windows)]
             if drives && p.used_mft.load(Ordering::Relaxed) {
-                ntfs::save_cache(&index);
+                cache::save_cache(&index);
             }
-            let _ = drives;
+            // Follow changes from when the scan started; the whole disk is
+            // saved with that point, to replay from there next time.
+            #[cfg(target_os = "macos")]
+            {
+                if drives {
+                    macos::note_scanned(&index, since);
+                }
+                macos::watch(roots.clone(), excluded.clone(), since, &index, &p);
+                if drives {
+                    cache::save_cache(&index);
+                }
+            }
+            let _ = (drives, &excluded);
         })
         .expect("failed to start scan thread");
 }
@@ -713,65 +761,11 @@ pub(crate) fn rebuild_ranks(index: &RwLock<Index>) {
     log(&format!("index: ranks rebuilt in {built:?}, swapped in after {:?}", t.elapsed()));
 }
 
-const BATCH: usize = 20_000;
-
-/// Name, parent, is a folder, size, modified, the folder's path to read.
-type Pending = Vec<(String, EntryId, bool, u64, i64, Option<PathBuf>)>;
-
-fn scan_root(root: &Path, excluded: &[PathBuf], index: &RwLock<Index>, progress: &ScanProgress) {
-    let root_id = write_index(index).add(&root.to_string_lossy(), NO_PARENT, true, 0, 0);
-
-    // Folders still to read, with their entry id.
-    let mut stack: Vec<(PathBuf, EntryId)> = vec![(root.to_path_buf(), root_id)];
-    let mut batch: Pending = Vec::with_capacity(BATCH);
-
-    let flush = |batch: &mut Pending, stack: &mut Vec<(PathBuf, EntryId)>| {
-        let mut idx = write_index(index);
-        for (name, parent, is_dir, size, modified, dir_path) in batch.drain(..) {
-            let id = idx.add(&name, parent, is_dir, size, modified);
-            if let Some(path) = dir_path {
-                stack.push((path, id));
-            }
-        }
-        progress.entries.store(idx.entries.len(), Ordering::Relaxed);
-    };
-
-    while let Some((dir, dir_id)) = stack.pop() {
-        let Ok(read) = fs::read_dir(&dir) else { continue };
-        for item in read.flatten() {
-            let Ok(ft) = item.file_type() else { continue };
-            let name = item.file_name().to_string_lossy().into_owned();
-            // On Windows, symlinks and junctions report is_symlink, not is_dir.
-            let is_dir = ft.is_dir();
-            // On Windows this comes from the directory listing, no extra call.
-            let (size, modified) = match item.metadata() {
-                Ok(md) => (
-                    if is_dir { 0 } else { md.len() },
-                    md.modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map_or(0, |d| d.as_secs() as i64),
-                ),
-                Err(_) => (0, 0),
-            };
-            let dir_path = is_dir
-                .then(|| item.path())
-                .filter(|p| !excluded.iter().any(|x| x == p));
-            batch.push((name, dir_id, is_dir, size, modified, dir_path));
-            if batch.len() >= BATCH {
-                flush(&mut batch, &mut stack);
-            }
-        }
-        if stack.is_empty() && !batch.is_empty() {
-            flush(&mut batch, &mut stack);
-        }
-    }
-    flush(&mut batch, &mut stack);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::Path;
 
     fn scan(root: &Path, excluded: Vec<PathBuf>) -> Arc<RwLock<Index>> {
         let index = Arc::new(RwLock::new(Index::default()));
@@ -841,7 +835,9 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("spotty-test-{}", std::process::id()));
         fs::create_dir_all(tmp.join("Alpha/beta")).unwrap();
         fs::create_dir_all(tmp.join("skip/inner")).unwrap();
-        fs::write(tmp.join("Alpha/beta/Report Final.TXT"), "12345").unwrap();
+        // Sizes as the system reports them: the length on Windows, the
+        // space on disk (whole blocks) on macOS.
+        fs::write(tmp.join("Alpha/beta/Report Final.TXT"), "x".repeat(100_000)).unwrap();
         fs::write(tmp.join("Alpha/notes.md"), "1").unwrap();
 
         let index = scan(&tmp, vec![tmp.join("skip")]);
@@ -853,7 +849,7 @@ mod tests {
         let hits = idx.search("report fin");
         assert_eq!(hits.len(), 1);
         assert_eq!(idx.path(hits[0]), tmp.join("Alpha/beta/Report Final.TXT"));
-        assert_eq!(idx.size(hits[0]), 5);
+        assert!((100_000..120_000).contains(&idx.size(hits[0])), "{}", idx.size(hits[0]));
         assert_eq!(idx.extension(hits[0]), "TXT");
         assert!(idx.modified(hits[0]) > 0);
 
@@ -871,21 +867,17 @@ mod tests {
         // An empty query lists everything except the root.
         assert_eq!(idx.search("   ").len(), 5);
 
-        // Filters: extension, excluded words, paths, phrases.
+        // Filters: extension, paths, phrases.
         assert_eq!(idx.search("ext:txt").len(), 1);
         assert_eq!(idx.search("ext:md;txt").len(), 2);
         assert_eq!(idx.search("ext:txt").len(), idx.search("ext:TXT").len());
-        let no_report = idx.search("-report");
-        assert!(no_report.iter().all(|&id| !idx.name(id).contains("Report")));
-        assert_eq!(no_report.len(), 4);
         assert_eq!(idx.search("path:beta ext:txt").len(), 1);
         assert_eq!(idx.search("alpha/beta").len(), 2, "beta and the file in it");
         assert_eq!(idx.search("beta\\report").len(), 1, "reaching into the name");
-        assert_eq!(idx.search("path:alpha -path:beta").len(), 2, "Alpha and notes.md");
         assert_eq!(idx.search("\"report final\"").len(), 1);
         // Sizes (folders have none) and dates.
-        assert_eq!(idx.search("size:>3"), idx.search("report"));
-        assert_eq!(idx.search("size:<2"), idx.search("notes"));
+        assert_eq!(idx.search("size:>50kb"), idx.search("report"));
+        assert_eq!(idx.search("size:<50kb"), idx.search("notes"));
         assert_eq!(idx.search("dm:7d").len(), 5, "everything was just made");
         assert!(idx.search("dm:<2000").is_empty());
         // Kinds and folders: .TXT and .md are documents; Alpha, beta, skip.
@@ -893,6 +885,11 @@ mod tests {
         assert_eq!(idx.search("type:folder").len(), 3);
         assert_eq!(idx.search("type:file").len(), 2);
         assert!(idx.search("\"final report\"").is_empty());
+        // Either word, and patterns over the whole name.
+        assert_eq!(idx.search("notes | final").len(), 2);
+        assert_eq!(idx.search("notes|final ext:md").len(), 1);
+        assert_eq!(idx.search("*.md | *.TXT").len(), 2);
+        assert!(idx.search("*.m").is_empty(), "the whole name has to fit");
 
         // Entries added after the ranks were built still sort into place.
         drop(idx);
@@ -929,14 +926,6 @@ mod tests {
         assert_eq!(found(&idx, "ΕΛΛ"), ["Ελλάδα.TXT"]);
         assert_eq!(found(&idx, "ext:pdf;hwp"), ["Report.PDF", "한글.HWP"]);
         assert!(found(&idx, "ä.pdf").is_empty(), "letters an ASCII name cannot hold");
-        // Twins: the same name, case ignored, and size; not the empty file.
-        let twin = idx.push("report.pdf", root, false, 1, 9);
-        let empty = [idx.push("Other.txt", root, false, 0, 1), idx.push("other.TXT", root, false, 0, 1)];
-        assert_eq!(found(&idx, "dupe:"), ["Report.PDF", "report.pdf"]);
-        assert_eq!(found(&idx, "중복: ext:pdf").len(), 2);
-        for id in [twin, empty[0], empty[1]] {
-            idx.mark_deleted(id);
-        }
         assert_eq!(idx.extension(1), "PDF");
         // A folder is never moved into itself or below itself.
         assert!(idx.within(1, root) && idx.within(root, root) && !idx.within(root, 1));
@@ -959,7 +948,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod live {
+mod live_results {
     use super::*;
 
     /// 200 files in C:\ and C:\Docs, sort orders built.
@@ -1066,7 +1055,7 @@ mod bench {
         let t = Instant::now();
         let all = idx.search("");
         println!("search all ({}): {:?}", all.len(), t.elapsed());
-        for q in ["name1a", "NAME", "_15", "ext:png", "zzz", "kind:image", "type:folder", "dupe:"] {
+        for q in ["name1a", "NAME", "_15", "ext:png", "zzz", "kind:image", "type:folder"] {
             let t = Instant::now();
             let n = idx.search(q).len();
             println!("search {q:?} ({n}): {:?}", t.elapsed());
@@ -1096,6 +1085,7 @@ mod bench {
         }
         #[cfg(windows)]
         {
+            use std::fs;
             let file = std::env::temp_dir().join("spotty-bench.bin");
             let t = Instant::now();
             idx.volumes.push(Volume { letter: 'C', root: 0, record_ids: vec![0], journal: (1, 1) });

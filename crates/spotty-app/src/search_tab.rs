@@ -184,13 +184,6 @@ impl SearchTab {
     /// Picks a filter from the `/` menu: its prefix waits for the value.
     pub fn pick(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         self.menu_selected = 0;
-        if kind.bare() {
-            if !self.chips.iter().any(|c| c.kind == kind) {
-                self.chips.push(Chip { kind, value: String::new() });
-            }
-            self.replace_last_word("", window, cx);
-            return;
-        }
         self.replace_last_word(kind.prefix(), window, cx);
     }
 

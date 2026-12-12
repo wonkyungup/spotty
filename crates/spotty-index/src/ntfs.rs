@@ -14,7 +14,7 @@ use std::os::windows::fs::FileExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::IO::DeviceIoControl;
@@ -24,7 +24,8 @@ use windows::Win32::System::Ioctl::{
     USN_REASON_FILE_DELETE,
 };
 
-use crate::{EntryId, Index, NO_PARENT, ScanProgress, Volume, cache};
+use crate::cache::{self, save_cache};
+use crate::{EntryId, Index, NO_PARENT, ScanProgress, Volume};
 
 const ROOT_RECORD: u64 = 5;
 /// Records below this are NTFS metadata ($MFT, $LogFile, ...), except the root.
@@ -453,21 +454,6 @@ pub(crate) fn load_cached(
         }
     }
     Some(roots.iter().filter(|r| !kept.contains(&drive_letter(r))).cloned().collect())
-}
-
-/// One save at a time: every drive's watcher saves now and then.
-static SAVING: Mutex<()> = Mutex::new(());
-
-/// Saves the index; failures only cost a slower start.
-pub(crate) fn save_cache(index: &RwLock<Index>) {
-    let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(path) = cache::cache_path() else { return };
-    let t = std::time::Instant::now();
-    let idx = index.read().unwrap();
-    if let Err(err) = cache::save(&idx, &path) {
-        crate::log(&format!("index: could not save: {err}"));
-    }
-    crate::log(&format!("index: saved in {:?} (read lock held)", t.elapsed()));
 }
 
 // ---- Live changes: the USN change journal ---------------------------------

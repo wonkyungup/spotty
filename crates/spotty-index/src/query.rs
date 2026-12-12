@@ -1,8 +1,10 @@
 //! What a search box query means.
 //!
 //! - `report 2026`: names containing every word (case ignored)
+//! - `pdf | hwp` or `pdf|hwp`: either one (works for any of the forms below)
+//! - `*.log`, `report?.txt`: the whole name matches the pattern (`*` any
+//!   run of characters, `?` one)
 //! - `"annual report"`: a phrase with spaces in it
-//! - `-temp`: names *not* containing a word (any term can be negated)
 //! - `ext:pdf` or `ext:pdf;docx`: files with one of these extensions
 //! - `path:projects` or any word with `\` or `/` in it, like `src\main`:
 //!   the full path contains it
@@ -15,10 +17,9 @@
 //! - `kind:image` (also `document`, `video`, `audio`, `archive`, `program`,
 //!   `code`; several with `;`): files with one of that kind's extensions
 //! - `type:file`, `type:folder`: only files, or only folders
-//! - `dupe:`: files whose name (case ignored) and size another file shares
 //!
 //! Korean works as well: `크기:`, `날짜:`, `오늘`, `어제`, `7일`, `2주`,
-//! `3개월`, `1년`, `종류:이미지`, `종류:문서`, `type:폴더`.
+//! `3개월`, `1년`, `종류:이미지`, `종류:문서`, `유형:폴더`.
 
 use chrono::{DateTime, Local, Months, NaiveDate, TimeZone};
 use rayon::prelude::*;
@@ -36,8 +37,8 @@ enum Filter {
     Modified(i64, i64),
     /// Folders (true) or files (false) only.
     Dir(bool),
-    /// Files with the same name and size as another.
-    Dupe,
+    /// The whole name (lowercase) against a pattern with `*` and `?`.
+    Glob(Vec<char>),
 }
 
 /// Kinds of file, by extension: what `kind:` offers, with the words that
@@ -87,8 +88,8 @@ fn kind_exts(v: &str) -> Option<Vec<String>> {
 
 #[derive(Debug, PartialEq)]
 struct Term {
-    filter: Filter,
-    negated: bool,
+    /// Any one of them (`a | b`).
+    any: Vec<Filter>,
 }
 
 #[derive(Debug, Default)]
@@ -147,72 +148,85 @@ impl Query {
     /// `now` is what `today` and `7d` count from.
     fn parse_at(query: &str, now: DateTime<Local>) -> Query {
         let mut terms = Vec::new();
+        // `|` joins the next term to the one before it.
+        let mut join = false;
         for token in tokens(query) {
-            if token == "-" {
+            if token == "|" {
+                join = !terms.is_empty();
                 continue;
             }
-            let (negated, body) = match token.strip_prefix('-') {
-                Some(rest) if !rest.is_empty() => (true, rest),
-                _ => (false, token.as_str()),
-            };
-            let lower = body.to_lowercase();
-            let filter = if let Some(exts) = lower.strip_prefix("ext:") {
-                let exts: Vec<String> = exts
-                    .split([';', ','])
-                    .map(|e| e.trim_start_matches('.').to_string())
-                    .filter(|e| !e.is_empty())
-                    .collect();
-                if exts.is_empty() {
-                    // Still being typed: "ext:" alone matches everything.
-                    continue;
-                }
-                Filter::Ext(exts)
-            } else if let Some(path) = lower.strip_prefix("path:") {
-                if path.is_empty() {
-                    continue;
-                }
-                Filter::Path(normalize_path(path))
-            } else if strip_any(&lower, &["dupe:", "중복:"]).is_some() {
-                Filter::Dupe
-            } else if let Some(v) = strip_any(&lower, &["kind:", "종류:"]) {
-                let Some(exts) = kind_exts(v) else { continue };
-                Filter::Ext(exts)
-            } else if let Some(v) = lower.strip_prefix("type:") {
-                match v {
-                    "folder" | "folders" | "dir" | "폴더" | "フォルダー" | "文件夹" => Filter::Dir(true),
-                    "file" | "files" | "파일" | "ファイル" | "文件" => Filter::Dir(false),
-                    _ => continue,
-                }
-            } else if let Some(v) = strip_any(&lower, &["size:", "크기:"]) {
-                // Half-typed values match everything until they make sense.
-                let Some((from, to)) = parse_size(v) else { continue };
-                Filter::Size(from, to)
-            } else if let Some(v) = strip_any(&lower, &["dm:", "modified:", "날짜:"]) {
-                let Some((from, to)) = parse_modified(v, now) else { continue };
-                Filter::Modified(from, to)
-            } else if lower.contains(['\\', '/']) {
-                Filter::Path(normalize_path(&lower))
-            } else if lower.is_empty() {
+            let any: Vec<Filter> = token.split('|').filter_map(|t| Self::filter(t, now)).collect();
+            if any.is_empty() {
                 continue;
-            } else {
-                Filter::Name(lower)
-            };
-            terms.push(Term { filter, negated });
+            }
+            match terms.last_mut() {
+                Some(Term { any: last }) if join || token.starts_with('|') => last.extend(any),
+                _ => terms.push(Term { any }),
+            }
+            join = token.ends_with('|');
         }
         Query { terms }
     }
 
-    fn needs_paths(&self) -> bool {
-        self.terms.iter().any(|t| matches!(t.filter, Filter::Path(_)))
+    /// One word of the query as a filter; None for half-typed ones, which
+    /// match everything until they make sense.
+    fn filter(token: &str, now: DateTime<Local>) -> Option<Filter> {
+        let lower = token.to_lowercase();
+        let filter = if let Some(exts) = lower.strip_prefix("ext:") {
+            let exts: Vec<String> = exts
+                .split([';', ','])
+                .map(|e| e.trim_start_matches('.').to_string())
+                .filter(|e| !e.is_empty())
+                .collect();
+            if exts.is_empty() {
+                // Still being typed: "ext:" alone matches everything.
+                return None;
+            }
+            Filter::Ext(exts)
+        } else if let Some(path) = lower.strip_prefix("path:") {
+            if path.is_empty() {
+                return None;
+            }
+            Filter::Path(normalize_path(path))
+        } else if let Some(v) = strip_any(&lower, &["kind:", "종류:"]) {
+            let Some(exts) = kind_exts(v) else { return None };
+            Filter::Ext(exts)
+        } else if let Some(v) = strip_any(&lower, &["type:", "유형:"]) {
+            match v {
+                "folder" | "folders" | "dir" | "폴더" | "フォルダー" | "文件夹" => Filter::Dir(true),
+                "file" | "files" | "파일" | "ファイル" | "文件" => Filter::Dir(false),
+                _ => return None,
+            }
+        } else if let Some(v) = strip_any(&lower, &["size:", "크기:"]) {
+            // Half-typed values match everything until they make sense.
+            let Some((from, to)) = parse_size(v) else { return None };
+            Filter::Size(from, to)
+        } else if let Some(v) = strip_any(&lower, &["dm:", "modified:", "날짜:"]) {
+            let Some((from, to)) = parse_modified(v, now) else { return None };
+            Filter::Modified(from, to)
+        } else if lower.contains(['\\', '/']) {
+            Filter::Path(normalize_path(&lower))
+        } else if lower.is_empty() {
+            return None;
+        } else if lower.contains(['*', '?']) {
+            Filter::Glob(lower.chars().collect())
+        } else {
+            Filter::Name(lower)
+        };
+        Some(filter)
     }
 
-    fn needs_dupes(&self) -> bool {
-        self.terms.iter().any(|t| t.filter == Filter::Dupe)
+    fn any_filter(&self, f: impl Fn(&Filter) -> bool) -> bool {
+        self.terms.iter().flat_map(|t| &t.any).any(f)
+    }
+
+    fn needs_paths(&self) -> bool {
+        self.any_filter(|f| matches!(f, Filter::Path(_)))
     }
 
     /// `dm:today` and `dm:7d` move with the clock.
     fn has_dates(&self) -> bool {
-        self.terms.iter().any(|t| matches!(t.filter, Filter::Modified(..)))
+        self.any_filter(|f| matches!(f, Filter::Modified(..)))
     }
 }
 
@@ -374,66 +388,63 @@ impl Term {
     fn matches(
         &self,
         idx: &Index,
-        id: EntryId,
         e: &Entry,
         folders: Option<&FolderPaths>,
-        dupes: Option<&[u64]>,
     ) -> bool {
-        let hit = match &self.filter {
-            Filter::Name(t) => idx.name_contains(e, t),
-            Filter::Ext(exts) => {
-                let ext = idx.ext_of(e);
-                !ext.is_empty() && exts.iter().any(|x| same_ext(ext, x))
-            }
-            Filter::Path(t) => {
-                let folders = folders.expect("folder paths are built for path terms");
-                let parent = folders.of(e.parent);
-                // Inside the folder path alone, or reaching into the name.
-                parent.contains(t.as_str()) || join(parent, &idx.lower_name(e)).contains(t.as_str())
-            }
-            // Folders have no size of their own.
-            Filter::Size(from, to) => !e.is_dir() && (*from..*to).contains(&e.size),
-            // 0: the time is unknown.
-            Filter::Modified(from, to) => e.modified != 0 && (*from..*to).contains(&(e.modified as i64)),
-            Filter::Dir(want) => e.is_dir() == *want,
-            Filter::Dupe => dupes.is_some_and(|d| d[id as usize / 64] & (1 << (id % 64)) != 0),
-        };
-        hit != self.negated
+        self.any.iter().any(|f| matches(idx, f, e, folders))
     }
 }
 
-/// A name's hash with case ignored, without lowercasing it.
-fn lower_hash(name: &str) -> u64 {
-    let mix = |h: u64, c: u64| (h.rotate_left(5) ^ c).wrapping_mul(0x517c_c1b7_2722_0a95);
-    if name.is_ascii() {
-        name.bytes().fold(0, |h, b| mix(h, b.to_ascii_lowercase() as u64))
-    } else {
-        name.chars().flat_map(char::to_lowercase).fold(0, |h, c| mix(h, c as u64))
-    }
-}
-
-impl Index {
-    /// One bit per entry: files with the same name (case ignored) and size
-    /// as another file. Empty files are left out: they would all be twins.
-    fn duplicates(&self) -> Vec<u64> {
-        let mut keyed: Vec<(u64, u64, EntryId)> = self
-            .entries
-            .par_iter()
-            .enumerate()
-            .filter(|(_, e)| !e.is_dir() && !e.deleted() && e.parent != NO_PARENT && e.size > 0)
-            .map(|(i, e)| (e.size, lower_hash(self.name_of(e)), i as EntryId))
-            .collect();
-        keyed.par_sort_unstable();
-        let mut bits = vec![0u64; self.entries.len().div_ceil(64)];
-        for twins in keyed.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
-            if twins.len() > 1 {
-                for &(_, _, id) in twins {
-                    bits[id as usize / 64] |= 1 << (id % 64);
-                }
-            }
+fn matches(
+    idx: &Index,
+    filter: &Filter,
+    e: &Entry,
+    folders: Option<&FolderPaths>,
+) -> bool {
+    match filter {
+        Filter::Name(t) => idx.name_contains(e, t),
+        Filter::Ext(exts) => {
+            let ext = idx.ext_of(e);
+            !ext.is_empty() && exts.iter().any(|x| same_ext(ext, x))
         }
-        bits
+        Filter::Path(t) => {
+            let folders = folders.expect("folder paths are built for path terms");
+            let parent = folders.of(e.parent);
+            // Inside the folder path alone, or reaching into the name.
+            parent.contains(t.as_str()) || join(parent, &idx.lower_name(e)).contains(t.as_str())
+        }
+        // Folders have no size of their own.
+        Filter::Size(from, to) => !e.is_dir() && (*from..*to).contains(&e.size),
+        // 0: the time is unknown.
+        Filter::Modified(from, to) => e.modified != 0 && (*from..*to).contains(&(e.modified as i64)),
+        Filter::Dir(want) => e.is_dir() == *want,
+        Filter::Glob(pattern) => glob(pattern, &idx.lower_name(e)),
     }
+}
+
+/// Whether all of `name` fits `pattern` (`*` any run, `?` one character).
+fn glob(pattern: &[char], name: &str) -> bool {
+    let name: Vec<char> = name.chars().collect();
+    let (mut p, mut n) = (0, 0);
+    // Where the last `*` was, and where in the name it took up to.
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
+            p += 1;
+            n += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some((p, n));
+            p += 1;
+        } else if let Some((sp, sn)) = star {
+            // Let the `*` take one more character.
+            p = sp + 1;
+            n = sn + 1;
+            star = Some((sp, sn + 1));
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|&c| c == '*')
 }
 
 /// An extension as written against one from the query (lowercase).
@@ -460,8 +471,7 @@ impl Index {
         let query = Query::parse(query);
         // Dates like today or 7d move with the clock, for entries that did
         // not change too.
-        // Whether a file has a twin depends on the others too.
-        if changed.len() > 50_000 || query.needs_paths() || query.has_dates() || query.needs_dupes() {
+        if changed.len() > 50_000 || query.needs_paths() || query.has_dates() {
             return false;
         }
         if changed.is_empty() {
@@ -496,7 +506,7 @@ impl Index {
                 let e = &self.entries[id as usize];
                 e.parent != NO_PARENT
                     && !e.deleted()
-                    && query.terms.iter().all(|t| t.matches(self, id, e, None, None))
+                    && query.terms.iter().all(|t| t.matches(self, e, None))
             })
             .map(rank)
             .collect();
@@ -524,17 +534,15 @@ impl Index {
         let query = Query::parse(query);
         let folders = query.needs_paths().then(|| FolderPaths::build(self));
         let folders = folders.as_ref();
-        let dupes = query.needs_dupes().then(|| self.duplicates());
-        let dupes = dupes.as_deref();
         let mut hits: Vec<EntryId> = self
             .entries
             .par_iter()
             .enumerate()
-            .filter(|(i, e)| {
+            .filter(|(_, e)| {
                 // Roots carry a full path as their name; skip them.
                 e.parent != NO_PARENT
                     && !e.deleted()
-                    && query.terms.iter().all(|t| t.matches(self, *i as EntryId, e, folders, dupes))
+                    && query.terms.iter().all(|t| t.matches(self, e, folders))
             })
             .map(|(i, _)| i as EntryId)
             .collect();
@@ -549,24 +557,39 @@ mod tests {
 
     #[test]
     fn splits_quotes_and_prefixes() {
-        assert_eq!(tokens(r#"a  "b c" path:"Program Files" -d"#), ["a", "b c", "path:Program Files", "-d"]);
-        let q = Query::parse("Report -TEMP ext:.PDF;docx src/main");
+        assert_eq!(tokens(r#"a  "b c" path:"Program Files" d"#), ["a", "b c", "path:Program Files", "d"]);
+        let q = Query::parse("Report TEMP ext:.PDF;docx src/main");
         assert_eq!(
             q.terms,
             [
-                Term { filter: Filter::Name("report".into()), negated: false },
-                Term { filter: Filter::Name("temp".into()), negated: true },
-                Term { filter: Filter::Ext(vec!["pdf".into(), "docx".into()]), negated: false },
-                Term { filter: Filter::Path(normalize_path("src/main")), negated: false },
+                Term { any: vec![Filter::Name("report".into())] },
+                Term { any: vec![Filter::Name("temp".into())] },
+                Term { any: vec![Filter::Ext(vec!["pdf".into(), "docx".into()])] },
+                Term { any: vec![Filter::Path(normalize_path("src/main"))] },
             ]
         );
-        // Half-typed filters and a lone "-" match everything.
-        assert!(Query::parse("ext: path: -").terms.is_empty());
+        // Half-typed filters match everything.
+        assert!(Query::parse("ext: path:").terms.is_empty());
+        // `|` joins terms, with or without spaces; the rest stay all needed.
+        let q = Query::parse("pdf | hwp report a|b|");
+        let any: Vec<usize> = q.terms.iter().map(|t| t.any.len()).collect();
+        assert_eq!(any, [2, 1, 2]);
+        assert_eq!(Query::parse("| | ").terms.len(), 0);
+    }
+
+    #[test]
+    fn wildcards() {
+        let g = |p: &str, n: &str| glob(&p.chars().collect::<Vec<_>>(), n);
+        assert!(g("*.log", "app.log") && !g("*.log", "app.log.1") && !g("*.log", "applog"));
+        assert!(g("report?.txt", "report1.txt") && !g("report?.txt", "report.txt"));
+        assert!(g("a*b*c", "axxbyyc") && g("*", "") && g("**x", "x") && !g("a*b", "a"));
+        assert!(g("보고서*", "보고서 최종.hwp"));
+        assert_eq!(Query::parse("*.LOG").terms[0].any, [Filter::Glob("*.log".chars().collect())]);
     }
 
     #[test]
     fn kinds_and_types() {
-        let filter = |q: &str| Query::parse(q).terms.into_iter().next().map(|t| t.filter);
+        let filter = |q: &str| Query::parse(q).terms.into_iter().next().and_then(|t| t.any.into_iter().next());
         let Some(Filter::Ext(images)) = filter("kind:image") else { panic!() };
         assert!(images.contains(&"jpg".to_string()) && images.contains(&"heic".to_string()));
         assert_eq!(filter("종류:사진"), filter("kind:IMAGE"));
@@ -581,7 +604,7 @@ mod tests {
     #[test]
     fn sizes_and_dates() {
         let now = Local::now();
-        let filter = |q: &str| Query::parse_at(q, now).terms.into_iter().next().map(|t| t.filter);
+        let filter = |q: &str| Query::parse_at(q, now).terms.into_iter().next().and_then(|t| t.any.into_iter().next());
         assert_eq!(filter("size:>1kb"), Some(Filter::Size(1025, u64::MAX)));
         assert_eq!(filter("size:<1KB"), Some(Filter::Size(0, 1024)));
         assert_eq!(filter("size:<=1k"), Some(Filter::Size(0, 1025)));

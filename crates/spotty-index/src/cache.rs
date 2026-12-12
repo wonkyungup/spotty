@@ -8,24 +8,107 @@
 //! Drives that are not followed through a journal (FAT, exFAT, folders
 //! walked without administrator rights) are not saved.
 //!
+//! On macOS the whole disk is saved the same way, with the FSEvents event
+//! id it matches instead of a journal position (see [`crate::macos`]).
+//! Only the part that describes the drives differs between the two.
+//!
 //! Deleted entries are left out when saving and ids renumbered; the sort
 //! orders are saved with them, so nothing has to be rebuilt on load.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, RwLock};
 
 use crate::ranks::{Ranks, UNRANKED};
 use crate::{DIR, Entry, EntryId, Index, NO_PARENT, Volume, name_flags};
 
 const MAGIC: &[u8; 4] = b"SPTY";
 /// 3: names saved together, ahead of the entries.
+#[cfg(windows)]
 const VERSION: u32 = 3;
+/// macOS 4: sizes are the space taken on disk, no longer the length.
+#[cfg(target_os = "macos")]
+const VERSION: u32 = 4;
 
 /// `%LOCALAPPDATA%\Spotty\index.bin`.
+#[cfg(windows)]
 pub(crate) fn cache_path() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")?;
     Some(PathBuf::from(base).join("Spotty").join("index.bin"))
+}
+
+/// `~/Library/Application Support/Spotty/index.bin`.
+#[cfg(target_os = "macos")]
+pub(crate) fn cache_path() -> Option<PathBuf> {
+    let base = std::env::var_os("HOME")?;
+    Some(PathBuf::from(base).join("Library/Application Support/Spotty/index.bin"))
+}
+
+/// One save at a time: every drive's watcher saves now and then.
+static SAVING: Mutex<()> = Mutex::new(());
+
+/// Saves the index; failures only cost a slower start.
+pub(crate) fn save_cache(index: &RwLock<Index>) {
+    let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(path) = cache_path() else { return };
+    let t = std::time::Instant::now();
+    let idx = index.read().unwrap();
+    if let Err(err) = save(&idx, &path) {
+        crate::log(&format!("index: could not save: {err}"));
+    }
+    crate::log(&format!("index: saved in {:?} (read lock held)", t.elapsed()));
+}
+
+/// Whether a drive is followed live, so that its saved copy can be brought
+/// up to date on the next start.
+#[cfg(windows)]
+fn followed(v: &Volume) -> bool {
+    v.journal.0 != 0 && !v.record_ids.is_empty()
+}
+
+#[cfg(target_os = "macos")]
+fn followed(v: &Volume) -> bool {
+    v.event_id != 0
+}
+
+#[cfg(windows)]
+fn write_volume(w: &mut impl Write, v: &Volume, map: impl Fn(EntryId) -> EntryId) -> io::Result<()> {
+    w.write_all(&(v.letter as u32).to_le_bytes())?;
+    w.write_all(&map(v.root).to_le_bytes())?;
+    w.write_all(&v.journal.0.to_le_bytes())?;
+    w.write_all(&v.journal.1.to_le_bytes())?;
+    w.write_all(&(v.record_ids.len() as u32).to_le_bytes())?;
+    for &id in &v.record_ids {
+        w.write_all(&map(id).to_le_bytes())?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn write_volume(w: &mut impl Write, v: &Volume, map: impl Fn(EntryId) -> EntryId) -> io::Result<()> {
+    w.write_all(&map(v.root).to_le_bytes())?;
+    w.write_all(&v.history)?;
+    w.write_all(&v.event_id.to_le_bytes())?;
+    write_str(w, &v.system)
+}
+
+#[cfg(windows)]
+fn read_volume(r: &mut Reader) -> io::Result<Volume> {
+    let letter = char::from_u32(r.u32()?).ok_or_else(bad)?;
+    let root = r.u32()?;
+    let journal = (r.u64()?, r.u64()? as i64);
+    let record_ids = r.u32s()?;
+    Ok(Volume { letter, root, record_ids, journal })
+}
+
+#[cfg(target_os = "macos")]
+fn read_volume(r: &mut Reader) -> io::Result<Volume> {
+    let root = r.u32()?;
+    let history = r.array::<16>()?;
+    let event_id = r.u64()?;
+    let system = r.string()?.into();
+    Ok(Volume { root, history, event_id, system })
 }
 
 pub(crate) fn save(idx: &Index, path: &Path) -> io::Result<()> {
@@ -33,12 +116,7 @@ pub(crate) fn save(idx: &Index, path: &Path) -> io::Result<()> {
     // Keep live entries whose folders are all live too, on drives whose
     // journal is followed.
     let mut keep: Vec<bool> = idx.entries.iter().map(|e| !e.deleted()).collect();
-    let saved_roots: Vec<EntryId> = idx
-        .volumes
-        .iter()
-        .filter(|v| v.journal.0 != 0 && !v.record_ids.is_empty())
-        .map(|v| v.root)
-        .collect();
+    let saved_roots: Vec<EntryId> = idx.volumes.iter().filter(|v| followed(v)).map(|v| v.root).collect();
     for (i, e) in idx.entries.iter().enumerate() {
         if e.parent == NO_PARENT && !saved_roots.contains(&(i as EntryId)) {
             keep[i] = false;
@@ -96,14 +174,7 @@ pub(crate) fn save(idx: &Index, path: &Path) -> io::Result<()> {
         .collect();
     w.write_all(&(volumes.len() as u32).to_le_bytes())?;
     for v in volumes {
-        w.write_all(&(v.letter as u32).to_le_bytes())?;
-        w.write_all(&map(v.root).to_le_bytes())?;
-        w.write_all(&v.journal.0.to_le_bytes())?;
-        w.write_all(&v.journal.1.to_le_bytes())?;
-        w.write_all(&(v.record_ids.len() as u32).to_le_bytes())?;
-        for &id in &v.record_ids {
-            w.write_all(&map(id).to_le_bytes())?;
-        }
+        write_volume(&mut w, v, map)?;
     }
 
     // Sort orders, renumbered. Entries renamed since the last build stay
@@ -140,6 +211,7 @@ pub(crate) fn save(idx: &Index, path: &Path) -> io::Result<()> {
     w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     fs::rename(&tmp, path)?;
     // Version 1 kept one file per drive (index-C.bin): no longer read.
+    #[cfg(windows)]
     if let Ok(dir) = fs::read_dir(path.parent().unwrap()) {
         for f in dir.flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
@@ -154,20 +226,20 @@ pub(crate) fn save(idx: &Index, path: &Path) -> io::Result<()> {
 
 /// Reads a cache into a fresh index (ranks included).
 pub(crate) fn load(path: &Path) -> io::Result<Index> {
-    let mut bytes = Vec::new();
-    File::open(path)?.read_to_end(&mut bytes)?;
-    let mut r = Reader { b: &bytes, at: 0 };
-    if r.take(4)? != MAGIC || r.u32()? != VERSION {
+    // Read as it goes, not whole: the file is tens of MB, and only the
+    // index it turns into is kept.
+    let mut r = Reader(io::BufReader::with_capacity(1 << 20, File::open(path)?));
+    if &r.array::<4>()? != MAGIC || r.u32()? != VERSION {
         return Err(bad());
     }
 
     let count = r.u32()? as usize;
     let names_len = usize::try_from(r.u64()?).ok().filter(|&n| n <= u32::MAX as usize).ok_or_else(bad)?;
-    let names = std::str::from_utf8(r.take(names_len)?).map_err(|_| bad())?.to_owned();
+    let names = String::from_utf8(r.bytes(names_len)?).map_err(|_| bad())?;
     let mut entries = Vec::with_capacity(count);
     let mut start = 0;
     for _ in 0..count {
-        let is_dir = r.take(1)?[0] & DIR != 0;
+        let is_dir = r.array::<1>()?[0] & DIR != 0;
         let name_len = r.u16()?;
         let end = start + name_len as usize;
         // Also checks that the name ends between characters.
@@ -192,19 +264,16 @@ pub(crate) fn load(path: &Path) -> io::Result<Index> {
     }
     let mut volumes = Vec::new();
     for _ in 0..r.u32()? {
-        let letter = char::from_u32(r.u32()?).ok_or_else(bad)?;
-        let root = r.u32()?;
-        if root as usize >= count {
+        let v = read_volume(&mut r)?;
+        if v.root as usize >= count {
             return Err(bad());
         }
-        let journal = (r.u64()?, r.u64()? as i64);
-        let record_ids = r.u32s()?;
         // A root that has a parent: saved by a version that could move a
         // drive root into itself. Read the drive again.
-        if entries[root as usize].parent != NO_PARENT {
+        if entries[v.root as usize].parent != NO_PARENT {
             return Err(bad());
         }
-        volumes.push(Volume { letter, root, record_ids, journal });
+        volumes.push(v);
     }
 
     let by_name = r.u32s()?;
@@ -218,7 +287,7 @@ pub(crate) fn load(path: &Path) -> io::Result<Index> {
     }
     let exts = (0..r.u32()?).map(|_| r.string()).collect::<io::Result<Vec<_>>>()?;
     let stale = r.u32()? as usize;
-    if r.take(4)? != MAGIC {
+    if &r.array::<4>()? != MAGIC {
         return Err(bad());
     }
 
@@ -251,33 +320,48 @@ fn write_u32s(w: &mut impl Write, v: &[u32]) -> io::Result<()> {
     Ok(())
 }
 
-struct Reader<'a> {
-    b: &'a [u8],
-    at: usize,
-}
+/// Reads the saved index from a buffered file; a file that ends early is damaged.
+struct Reader(io::BufReader<File>);
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
-        let s = self.b.get(self.at..self.at + n).ok_or_else(bad)?;
-        self.at += n;
-        Ok(s)
+impl Reader {
+    fn array<const N: usize>(&mut self) -> io::Result<[u8; N]> {
+        let mut b = [0u8; N];
+        self.0.read_exact(&mut b).map_err(|_| bad())?;
+        Ok(b)
+    }
+    fn bytes(&mut self, n: usize) -> io::Result<Vec<u8>> {
+        let mut v = Vec::new();
+        // Grown as it is read, so a damaged length cannot ask for too much.
+        (&mut self.0).take(n as u64).read_to_end(&mut v)?;
+        if v.len() != n {
+            return Err(bad());
+        }
+        Ok(v)
     }
     fn u16(&mut self) -> io::Result<u16> {
-        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+        Ok(u16::from_le_bytes(self.array()?))
     }
     fn u32(&mut self) -> io::Result<u32> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+        Ok(u32::from_le_bytes(self.array()?))
     }
     fn u64(&mut self) -> io::Result<u64> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+        Ok(u64::from_le_bytes(self.array()?))
     }
     fn string(&mut self) -> io::Result<Box<str>> {
-        let len = u16::from_le_bytes(self.take(2)?.try_into().unwrap()) as usize;
-        std::str::from_utf8(self.take(len)?).map(Into::into).map_err(|_| bad())
+        let len = self.u16()? as usize;
+        String::from_utf8(self.bytes(len)?).map(Into::into).map_err(|_| bad())
     }
     fn u32s(&mut self) -> io::Result<Vec<u32>> {
         let len = self.u32()? as usize;
-        let raw = self.take(len.checked_mul(4).ok_or_else(bad)?)?;
-        Ok(raw.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect())
+        let mut out = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(chunk.len() / 4);
+            self.0.read_exact(&mut chunk[..n * 4]).map_err(|_| bad())?;
+            out.extend(chunk[..n * 4].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())));
+            left -= n;
+        }
+        Ok(out)
     }
 }

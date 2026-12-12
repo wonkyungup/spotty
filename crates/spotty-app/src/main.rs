@@ -10,13 +10,20 @@
 
 mod chips;
 mod hotkey;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod hotkey_dialog;
 mod i18n;
+#[cfg(target_os = "macos")]
+mod mac;
 mod palette;
+#[cfg(target_os = "macos")]
+mod permission;
 mod search_tab;
 mod settings;
 #[cfg(windows)]
+mod tray;
+#[cfg(target_os = "macos")]
+#[path = "tray_mac.rs"]
 mod tray;
 mod table;
 #[cfg(windows)]
@@ -1037,6 +1044,8 @@ impl Spotty {
                         .cursor_pointer()
                         .when(ix == selected, |d| d.bg(theme.list_active))
                         .hover(|d| d.bg(theme.list_active))
+                        .items_center()
+                        .child(Icon::empty().path(kind.icon()).size(px(15.)).text_color(theme.muted_foreground))
                         .child(div().w(px(110.)).child(kind.label()))
                         .child(div().text_color(theme.ring).child(kind.prefix()))
                         .on_click(move |_, window, cx| {
@@ -1063,6 +1072,8 @@ impl Spotty {
                         .gap_2()
                         .px_2()
                         .pt_1()
+                        .items_center()
+                        .child(Icon::empty().path(kind.icon()).size(px(15.)).text_color(theme.ring))
                         .child(div().font_semibold().child(kind.label()))
                         .child(div().text_color(theme.ring).child(kind.prefix()))
                         .child({
@@ -1629,7 +1640,7 @@ pub(crate) fn open_path(path: &Path, reveal: bool) {
 }
 
 /// The system "Properties" dialog on Windows; Finder's Get Info elsewhere.
-fn show_properties(path: &Path) {
+pub(crate) fn show_properties(path: &Path) {
     #[cfg(windows)]
     {
         use windows::Win32::UI::Shell::{SHOP_FILEPATH, SHObjectProperties};
@@ -1691,10 +1702,10 @@ fn main() {
     spotty_index::set_logger(log);
     i18n::init();
     let all: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    // `--background`: start in the notification area, with no window.
-    #[cfg(windows)]
+    // `--background`: start in the notification area (menu bar), with no window.
+    #[cfg(any(windows, target_os = "macos"))]
     let background_flag = all.iter().any(|a| a == tray::BACKGROUND_FLAG);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let background_flag = false;
     let raw: Vec<std::ffi::OsString> = all
         .iter()
@@ -1704,7 +1715,7 @@ fn main() {
     #[cfg(windows)]
     log(&format!("start pid {} admin {} args {all:?}", std::process::id(), win::is_admin()));
     // Already running in the background: show that copy instead.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if raw.is_empty() && tray::signal_running_instance() {
         log("already running: asked it to show a window");
         return;
@@ -1738,10 +1749,10 @@ fn main() {
             });
         }
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let hidden = background_flag || tray::take_hidden_note();
-    #[cfg(not(windows))]
-    let hidden = false;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let hidden = background_flag;
     // Roots: command-line arguments, or every local drive.
     let args: Vec<PathBuf> = raw.iter().map(PathBuf::from).collect();
     let drive_mode = args.is_empty();
@@ -1757,17 +1768,38 @@ fn main() {
         .build_global()
         .ok();
 
+    // macOS hides much of the disk without Full Disk Access: nothing is
+    // indexed until it is granted (see permission.rs).
+    #[cfg(target_os = "macos")]
+    let need_access = !permission::granted();
+    #[cfg(not(target_os = "macos"))]
+    let need_access = false;
     let index = Arc::new(RwLock::new(Index::default()));
-    let progress = scan_in_background(roots.clone(), excluded.clone(), index.clone());
+    let progress = if need_access {
+        Arc::new(ScanProgress::default())
+    } else {
+        scan_in_background(roots.clone(), excluded.clone(), index.clone())
+    };
     // In the background only for the whole machine: a copy started on some
     // folders goes away with its window.
-    let in_tray = cfg!(windows) && raw.is_empty();
+    let in_tray = cfg!(any(windows, target_os = "macos")) && raw.is_empty();
     let roots = Arc::new(RwLock::new(roots));
     let shared = Shared { index, progress, roots, excluded, args: raw, drive_mode };
 
-    gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
-        .run(move |cx| {
+    let app = gpui_platform::application().with_assets(AppAssets);
+    // macOS: clicking the Dock icon with no window open opens one.
+    #[cfg(target_os = "macos")]
+    {
+        let shared = shared.clone();
+        app.on_reopen(move |cx| {
+            if cx.windows().is_empty() {
+                show_window(shared.clone(), cx);
+            }
+        });
+    }
+    app.run(move |cx| {
+            #[cfg(target_os = "macos")]
+            mac::set_app_icon();
             gpui_component::init(cx);
             match settings::get().theme {
                 Theme::Dark => palette::apply(ThemeMode::Dark, None, cx),
@@ -1781,6 +1813,10 @@ fn main() {
             // Closing the last window quits, unless Spotty keeps running in
             // the notification area.
             cx.on_window_closed(move |cx, id| {
+                #[cfg(target_os = "macos")]
+                if permission::closed(id, cx) {
+                    return;
+                }
                 cx.global_mut::<Windows>()
                     .0
                     .retain(|(h, v)| h.window_id() != id && v.upgrade().is_some());
@@ -1794,7 +1830,7 @@ fn main() {
                 }
             })
             .detach();
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if in_tray {
                 let events = tray::start();
                 let shared = shared.clone();
@@ -1811,16 +1847,41 @@ fn main() {
                 })
                 .detach();
             }
-            if hidden && in_tray {
+            if need_access {
+                #[cfg(target_os = "macos")]
+                permission::wait(shared, cx);
+            } else if hidden && in_tray {
                 log("started in the background");
             } else {
                 open_main_window(shared, cx);
             }
             cx.activate(true);
         });
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     tray::stop();
     log("exit");
+}
+
+// The filter menu's icons, besides gpui-component's own set.
+gpui_kit_assets::icon_assets!(FilterIcons, [Shapes, FileType, FolderTree, CalendarDays]);
+
+struct AppAssets;
+
+impl gpui::AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(bytes) = FilterIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit_assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let mut paths = gpui_kit_assets::Assets.list(path)?;
+        paths.extend(FilterIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
 }
 
 /// The drives picked last time that are still here, if any.
@@ -1840,7 +1901,7 @@ fn picked_drives() -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
 }
 
 fn quit(cx: &mut App) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     tray::stop();
     cx.quit();
 }
@@ -1848,6 +1909,14 @@ fn quit(cx: &mut App) {
 /// Brings the most recent Spotty window to the front, ready to type in,
 /// or opens one as it was last time.
 fn show_window(shared: Shared, cx: &mut App) {
+    // Still waiting for Full Disk Access: that window comes forward instead.
+    #[cfg(target_os = "macos")]
+    if permission::bring_to_front(cx) {
+        return;
+    }
+    // From the background, the app itself has to come forward too.
+    #[cfg(target_os = "macos")]
+    cx.activate(true);
     let last = cx.global::<Windows>().0.last().cloned();
     let Some((handle, view)) = last.and_then(|(h, v)| Some((h, v.upgrade()?))) else {
         open_main_window(shared, cx);
@@ -1959,7 +2028,9 @@ fn open_spotty_window(
 pub(crate) fn shell_menu(paths: &[PathBuf]) {
     #[cfg(windows)]
     win::show_context_menu(paths);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    mac::show_context_menu(paths);
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = paths;
 }
 

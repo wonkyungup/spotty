@@ -50,14 +50,65 @@ impl Hotkey {
         h.usable().then_some(h)
     }
 
-    /// A key Windows can register, with Ctrl, Alt or Win held (or a function
-    /// key), so ordinary typing is never taken over.
+    /// A key the system can register, with Ctrl, Alt or Win (⌃, ⌥ or ⌘ on
+    /// macOS) held, or a function key, so ordinary typing is never taken over.
     fn usable(&self) -> bool {
         let function_key = self.key.len() > 1 && self.key.starts_with('f') && self.key[1..].parse::<u8>().is_ok();
-        self.vk().is_some() && (self.ctrl || self.alt || self.win || function_key)
+        #[cfg(target_os = "macos")]
+        let known = self.mac_keycode().is_some();
+        #[cfg(not(target_os = "macos"))]
+        let known = self.vk().is_some();
+        known && (self.ctrl || self.alt || self.win || function_key)
+    }
+
+    /// The macOS virtual key code of the key (US layout positions, as
+    /// Carbon's hotkeys use them).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn mac_keycode(&self) -> Option<u32> {
+        const LETTERS: [u32; 26] = [
+            0x00, 0x0B, 0x08, 0x02, 0x0E, 0x03, 0x05, 0x04, 0x22, 0x26, 0x28, 0x25, 0x2E, // a..m
+            0x2D, 0x1F, 0x23, 0x0C, 0x0F, 0x01, 0x11, 0x20, 0x09, 0x0D, 0x07, 0x10, 0x06, // n..z
+        ];
+        const DIGITS: [u32; 10] = [0x1D, 0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19];
+        const F_KEYS: [u32; 20] = [
+            0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A,
+            0x40, 0x4F, 0x50, 0x5A,
+        ];
+        let k = self.key.as_str();
+        let mut chars = k.chars();
+        if let (Some(c), None) = (chars.next(), chars.next()) {
+            return Some(match c {
+                'a'..='z' => LETTERS[(c as u8 - b'a') as usize],
+                '0'..='9' => DIGITS[(c as u8 - b'0') as usize],
+                '=' => 0x18,
+                '-' => 0x1B,
+                ']' => 0x1E,
+                '[' => 0x21,
+                '\'' => 0x27,
+                ';' => 0x29,
+                '\\' => 0x2A,
+                ',' => 0x2B,
+                '/' => 0x2C,
+                '.' => 0x2F,
+                '`' => 0x32,
+                _ => return None,
+            });
+        }
+        if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<usize>().ok()) {
+            return (1..=20).contains(&n).then(|| F_KEYS[n - 1]);
+        }
+        Some(match k {
+            "space" => 0x31,
+            "home" => 0x73,
+            "end" => 0x77,
+            "pageup" => 0x74,
+            "pagedown" => 0x79,
+            _ => return None,
+        })
     }
 
     /// The Windows virtual-key code of the key.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn vk(&self) -> Option<u32> {
         let k = self.key.as_str();
         let mut chars = k.chars();
@@ -114,7 +165,7 @@ impl Hotkey {
         parts.join("+")
     }
 
-    /// As shown: `Ctrl+Alt+Space`.
+    /// As shown: `Ctrl+Alt+Space`; on macOS `⌃⌥Space`, as its menus write it.
     pub fn label(&self) -> String {
         let key = match self.key.as_str() {
             "space" => "Space".to_string(),
@@ -126,6 +177,15 @@ impl Hotkey {
                 c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
             }
         };
+        if cfg!(target_os = "macos") {
+            let mut out = String::new();
+            for (on, sign) in [(self.ctrl, '⌃'), (self.alt, '⌥'), (self.shift, '⇧'), (self.win, '⌘')] {
+                if on {
+                    out.push(sign);
+                }
+            }
+            return out + &key;
+        }
         let mut parts = Vec::new();
         if self.ctrl {
             parts.push("Ctrl".to_string());
@@ -156,8 +216,15 @@ mod tests {
     #[test]
     fn parses_and_prints() {
         let h = Hotkey::parse("Ctrl+Alt+Space").unwrap();
-        assert_eq!((h.to_text(), h.label(), h.vk()), ("ctrl+alt+space".into(), "Ctrl+Alt+Space".into(), Some(0x20)));
-        assert_eq!(Hotkey::parse("win+shift+f").unwrap().label(), "Shift+Win+F");
+        assert_eq!((h.to_text(), h.vk(), h.mac_keycode()), ("ctrl+alt+space".into(), Some(0x20), Some(0x31)));
+        let label = Hotkey::parse("win+shift+f").unwrap().label();
+        if cfg!(target_os = "macos") {
+            assert_eq!((h.label(), label), ("⌃⌥Space".into(), "⇧⌘F".to_string()));
+        } else {
+            assert_eq!((h.label(), label), ("Ctrl+Alt+Space".into(), "Shift+Win+F".to_string()));
+        }
+        assert_eq!(Hotkey::parse("cmd+a").unwrap().mac_keycode(), Some(0x00));
+        assert_eq!(Hotkey::parse("alt+f12").unwrap().mac_keycode(), Some(0x6F));
         assert_eq!(Hotkey::parse("f9").unwrap().vk(), Some(0x78));
         // Plain keys would take over typing; unknown keys cannot be registered.
         assert!(Hotkey::parse("a").is_none());

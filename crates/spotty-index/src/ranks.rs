@@ -97,6 +97,7 @@ impl Ranks {
     }
 
     /// Marks an entry renamed: its stored ranks no longer apply.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn invalidate(&mut self, id: EntryId) {
         if let Some(r) = self.name.get_mut(id as usize) {
             *r = UNRANKED;

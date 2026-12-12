@@ -3,24 +3,24 @@
 <h1 align="center">Spotty</h1>
 
 **Find any file on your drives by name, as fast as you can type.**
-Spotty indexes the 1.6 million files on a typical C: drive in a few seconds, then filters them on every keystroke.
+Spotty indexes the 1.6 million files on a typical C: drive (or a Mac's whole disk) in seconds, then filters them on every keystroke.
 
-- Platform: **Windows 10/11** (NTFS drives). macOS support is in progress.
+- Platforms: **Windows 10/11** (NTFS drives) and **macOS** (APFS). The search, filters, results and settings are the same on both; only how the disk is read and the system integration differ.
 - License: [GPL-3.0-or-later](LICENSE)
 
 ---
 
 ## What it is
 
-File Explorer search is slow, and Windows Search only covers the folders it has indexed.
+File Explorer search is slow, and Windows Search only covers the folders it has indexed. On a Mac, Spotlight skips much of the disk and `find` takes its time.
 Spotty keeps the **name of every file and folder on your drives** in memory and narrows the list down while you type.
 
-- **Fast indexing**: reads the NTFS Master File Table (MFT) directly, so the whole C: drive (about 1.6M entries) is indexed in 6–7 seconds.
-- **Your drives, your choice**: the system drive (C:) to begin with. The drive button in the toolbar lists the machine's fixed disks and USB drives by name, as Explorer does; tick the ones to search, all in one list. NTFS drives are read through their MFT; others (FAT, exFAT) are walked folder by folder.
+- **Fast indexing**: on Windows, reads the NTFS Master File Table (MFT) directly, so the whole C: drive (about 1.6M entries) is indexed in 6–7 seconds. On macOS, reads folders in parallel with `getattrlistbulk`: the whole disk (about 1.7M entries) in about 10 seconds.
+- **Your drives, your choice** (Windows): the system drive (C:) to begin with. The drive button in the toolbar lists the machine's fixed disks and USB drives by name, as Explorer does; tick the ones to search, all in one list. NTFS drives are read through their MFT; others (FAT, exFAT) are walked folder by folder.
 - **Instant restarts**: the index is saved to disk, so from the second launch on the list appears in under a second. A drive that changed too much while Spotty was closed, or was just plugged in, is read again in the background while the others are already searchable.
-- **Live updates**: files you create, delete or rename show up within about a second, by following the NTFS change journal (USN Journal). Only what changed is put into the results, so even a build writing thousands of files costs little.
+- **Live updates**: files you create, delete or rename show up within about a second, by following the NTFS change journal (USN Journal) on Windows and FSEvents on macOS. Only what changed is put into the results, so even a build writing thousands of files costs little. On macOS, changes made while Spotty was closed are caught up from FSEvents' history on the next launch.
 - **Steady**: the change journal also reports changes to a drive's root folder; those never move it, so the index cannot loop. Settings are written aside and swapped in, so they survive the app being ended mid-write.
-- **Light on memory**: about 140 MB in Task Manager for 1.6M files. Every name is kept in one string, with no lowercase copies (case is ignored while comparing), and each entry takes 24 bytes.
+- **Light on memory**: about 140 MB in Task Manager for 1.6M files (about 180 MB on macOS for 1.7M). Every name is kept in one string, with no lowercase copies (case is ignored while comparing), and each entry takes 24 bytes.
 - **Smooth UI**: drawn on the GPU with [gpui](https://github.com/zed-industries/zed) and a virtual list, so millions of rows scroll and sort without stutter.
 
 ## Features
@@ -29,47 +29,49 @@ Spotty keeps the **name of every file and folder on your drives** in memory and 
 - Results update as you type. Matching ignores case.
 - Separate words with spaces to find names that contain **all** of them, e.g. `report 2026 pdf`.
 - Spotty searches file and folder **names**, not their contents.
-- **Filters without the syntax**: type `/` in the search box for a menu of filters: kind, extension, path, size, date modified, duplicates and exclude. Pick one with the arrow keys and Enter, or click it.
+- **Filters without the syntax**: type `/` in the search box for a menu of filters: kind, files or folders, extension, path, size and date modified. Pick one with the arrow keys and Enter, or click it.
   - The box then waits for the value and explains, under it, what the filter does, with examples written exactly as you type them (`size:>100mb`: bigger than 100 MB).
   - While you type, it says whether the value works. Enter turns it into a **chip** in front of your text only when it does; Esc drops the filter.
   - A filter typed by hand (`ext:pdf`) becomes a chip on Enter too. Text with spaces goes in quotes: `path:"program files"`.
   - Click a chip's × to remove it, or press Backspace in an empty box to remove the last one.
   - Every chip must hold, so a second extension or kind chip joins the first instead (`pdf;docx`).
-  - **Duplicates** takes no value: picked, it is a chip at once.
 
 | Write | Finds |
 |---|---|
 | `report 2026` | names containing both words |
 | `"annual report"` | names containing the phrase, space included |
-| `-temp` | names **not** containing `temp` (any of the forms below can be negated too) |
+| `pdf \| hwp` · `pdf\|hwp` | either one; works for the filters below too (`ext:pdf \| size:>1gb`) |
+| `*.log` · `report?.txt` | the **whole** name fits the pattern: `*` any run of characters, `?` one |
 | `ext:pdf` · `ext:pdf;docx` | files with one of these extensions |
 | `path:projects` · `path:"program files"` · `src\main` | the full path (folders and name) contains it; a word with `\` or `/` is matched against paths |
 | `kind:image` · `kind:document;video` | files of a kind: `image`, `document`, `video`, `audio`, `archive`, `program`, `code` (by extension) |
-| `dupe:` | files with the same name (case ignored) and size as another file, empty files aside |
+| `type:file` · `type:folder` | only files, or only folders |
 | `size:>100mb` · `size:<1kb` · `size:10mb..1gb` | files by size; `size:100mb` alone means that much or more, `size:empty` finds empty files |
 | `dm:today` · `dm:yesterday` · `dm:7d` · `dm:2w` · `dm:3m` · `dm:1y` | modified today, yesterday, or in the last 7 days, 2 weeks, 3 months, a year |
 | `dm:2026-12-01` · `dm:2026-12` · `dm:2026` · `dm:>=2026-01-01` · `dm:2025..2026-03` | modified on that day, in that month or year, from that day on, or between |
 
-For example `invoice ext:pdf path:downloads -old`, or `ext:mp4 size:>1gb dm:<2025` for big old videos.
+For example `invoice ext:pdf path:downloads`, or `ext:mp4 size:>1gb dm:<2025` for big old videos.
 
-Korean works too: `크기:>100mb`, `날짜:오늘`, `날짜:어제`, `날짜:7일`, `날짜:2주`, `날짜:3개월`, `날짜:1년`, `종류:사진`, `종류:문서`, `중복:`. Dates are in local time.
+Korean works too: `크기:>100mb`, `날짜:오늘`, `날짜:어제`, `날짜:7일`, `날짜:2주`, `날짜:3개월`, `날짜:1년`, `종류:사진`, `종류:문서`, `유형:폴더`. Dates are in local time.
 
 ### Results
 - Columns: Name · Path · Date modified · Type · Size.
 - **Click a column header to sort**, and click again to reverse. Sorting 1.6M entries is instant.
-- Sizes read like Explorer's: B / KB / MB / GB / TB.
-- Icons are the same Windows icons Explorer shows.
+- Sizes read like Explorer's: B / KB / MB / GB / TB. On macOS a size is the space the file takes on disk, as `du` and Finder's "on disk" report it (a sparse disk image shows what it really uses, not its full length).
+- On Windows, icons are the same ones Explorer shows.
 
 ### Selecting and opening
 - **Multi-select**: Ctrl+click, Shift+click, Shift+arrow keys, Ctrl+A.
 - **Double-click / Enter**: open the file.
 - **Ctrl+Enter**: open the containing folder in Explorer with the file selected.
 - **Right-click**: the **native Windows context menu**, the same one Explorer shows (open with, copy, compress, menus added by installed apps, and so on), plus **Open file location** at the top. It works on several selected items at once.
+- On macOS, right-click shows a native menu with what Finder offers: **Open**, **Open With ▸** (the default app first), **Show in Finder**, **Get Info**, **Copy Path** and **Move to Trash**.
+- On macOS, ⌘ works wherever Ctrl is named below.
 - **Details pane**: a large icon, size, location, date modified and a **Properties** button. With several items selected, it shows how many and their total size.
 
 ### Tabs and windows
 - Each tab keeps its own search and sort order.
-- **Drag a tab off the tab bar** and it becomes a new window that follows the pointer.
+- On Windows: **drag a tab off the tab bar** and it becomes a new window that follows the pointer.
 - **Drag a window by its tab onto another Spotty window's tab bar** and it joins that window as a tab. Keep holding the button to choose where it goes.
 - Drag tabs within the tab bar to reorder them.
 
@@ -82,9 +84,10 @@ Korean works too: `크기:>100mb`, `날짜:오늘`, `날짜:어제`, `날짜:7�
 - If the screen the window was on is gone, the window opens centred instead.
 
 ### Running in the background
-- Closing the last window leaves Spotty in the notification area, still following changes on disk, so it is ready the moment you call it.
+- Closing the last window leaves Spotty in the notification area (the menu bar on macOS), still following changes on disk, so it is ready the moment you call it.
 - The notification area icon: click to open; right-click for **Hotkey…**, **Keep running when closed**, **Start with Windows** and **Quit**.
-- **A global hotkey** brings Spotty to the front from anywhere. There is none at first, so no combination another program uses is taken. Pick one with **Hotkey…**: press the combination (with Ctrl, Alt or Win), then **Save**. If another program already holds it, the dialog says so; **Turn off** removes it.
+- The macOS menu bar icon offers the same: **Open**, **Hotkey…**, **Keep running when closed**, **Open at Login** and **Quit**. Clicking the Dock icon with no window open opens one.
+- **A global hotkey** brings Spotty to the front from anywhere. There is none at first, so no combination another program uses is taken. Pick one with **Hotkey…**: press the combination (with Ctrl, Alt or Win; on macOS ⌃, ⌥ or ⌘), then **Save**. If another program already holds it, the dialog says so; **Turn off** removes it.
 - Starting Spotty again while it runs in the background shows the running copy rather than starting a second one.
 
 ### Language
@@ -107,7 +110,7 @@ Korean works too: `크기:>100mb`, `날짜:오늘`, `날짜:어제`, `날짜:7�
 | Enter | Open |
 | Ctrl+Enter | Open file location |
 | F5 | Search the current tab again |
-| The hotkey you pick (notification area icon → Hotkey…) | Bring Spotty to the front from anywhere |
+| The hotkey you pick (notification area or menu bar icon → Hotkey…) | Bring Spotty to the front from anywhere |
 
 ## Administrator rights and UAC
 
@@ -117,14 +120,22 @@ Reading the MFT and following the change journal require **administrator rights*
 - If you decline, Spotty walks folders one by one with normal rights instead. Indexing is much slower (a minute or more for the whole C: drive) and **there are no live updates**. You can switch at any time with **Restart as administrator** in the status bar.
 - To remove the task: `schtasks /Delete /TN Spotty /F` (from an administrator command prompt).
 
+## Full Disk Access (macOS)
+
+macOS hides much of the disk (Mail, Safari, other apps' data, parts of `~/Library`) from apps without **Full Disk Access**, so Spotty asks for it before indexing anything.
+
+- Without it, a window explains how to turn it on and stays until it is granted: **System Settings → Privacy & Security → Full Disk Access**.
+- Started from a terminal, macOS asks this of the terminal app (Terminal, iTerm, …), and the window names it.
+- Once granted, Spotty notices within a second, reads the whole disk and opens its window. Some apps only get access after starting again: **Restart** does that.
+
 ## Files Spotty keeps
 
-Everything lives in `%LOCALAPPDATA%\Spotty`.
+Everything lives in `%LOCALAPPDATA%\Spotty` on Windows, and in `~/Library/Application Support/Spotty` on macOS.
 
 | Path | Contents |
 |---|---|
 | `settings.txt` | Language, theme, drives, window, tabs, hotkey and background setting, one `key=value` per line. Safe to edit or delete. |
-| `index.bin` | The saved index of the NTFS drives searched (about 70 MB per 1.6M files). Safe to delete; it is rebuilt on the next launch. |
+| `index.bin` | The saved index of the drives searched (about 70 MB per 1.6M files). Safe to delete; it is rebuilt on the next launch. |
 | `Logs\spotty.log` | How each run started and ended (last 200 lines). |
 | `Logs\crash.log` | Written if Spotty crashes. Please attach it when reporting a problem. |
 
@@ -139,24 +150,26 @@ There are no release builds yet; please build from source.
 git clone https://github.com/wonkyungup/spotty
 cd spotty
 cargo build --release
-# The program: target\release\spotty.exe
+# The program: target\release\spotty.exe (Windows), target/release/spotty (macOS)
 ```
+
+On macOS, building needs the Xcode command line tools and the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
 
 To index only certain folders, pass them as arguments: `spotty.exe D:\Projects` (a copy started this way does not stay in the background).
 
-> The program is not code-signed yet, so Windows SmartScreen may warn you on first launch.
+> The program is not code-signed yet, so Windows SmartScreen may warn you on first launch. On macOS it is not an app bundle yet: start it from a terminal, which then needs Full Disk Access.
 
 ## How it is built
 
 | Crate | Role |
 |---|---|
-| `crates/spotty-index` | Indexing and search: reading the MFT, applying USN journal changes, precomputed sort orders, saving and loading the index |
-| `crates/spotty-app` | The UI: [gpui](https://github.com/zed-industries/zed) and [gpui-component](https://github.com/longbridge/gpui-component), plus Windows shell integration (icons, context menu, Properties) |
+| `crates/spotty-index` | Indexing and search: reading the MFT and applying USN journal changes (Windows), reading folders and following FSEvents (macOS), precomputed sort orders, saving and loading the index |
+| `crates/spotty-app` | The UI: [gpui](https://github.com/zed-industries/zed) and [gpui-component](https://github.com/longbridge/gpui-component), plus shell integration: icons, context menu and Properties on Windows; context menu, menu bar icon and Full Disk Access on macOS |
 
 ## Roadmap
 
-- macOS support (FSEvents)
-- Release builds and code signing
+- macOS: an app bundle, file icons, choosing volumes, dragging tabs between windows
+- Release builds and code signing (a Homebrew tap for macOS)
 - Drives plugged in while Spotty runs: they appear in the drive button's list, but a drive that was searched and is unplugged is only dropped on the next start
 
 ## License

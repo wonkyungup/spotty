@@ -1,5 +1,5 @@
 //! The small window for choosing the global hotkey, opened from the
-//! notification area icon's menu.
+//! notification area icon's menu (the menu bar icon's on macOS).
 
 use std::time::Duration;
 
@@ -84,7 +84,9 @@ impl HotkeyDialog {
                     self.chosen = Some(h);
                     self.problem = None;
                 }
-                None => self.problem = Some(t().hotkey_need_mod),
+                None => {
+                    self.problem = Some(if cfg!(target_os = "macos") { t().mac_hotkey_need_mod } else { t().hotkey_need_mod })
+                }
             },
         }
         cx.stop_propagation();

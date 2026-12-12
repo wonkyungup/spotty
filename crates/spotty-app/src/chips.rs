@@ -1,6 +1,7 @@
 //! Filters as chips in the search box.
 //!
-//! Typing `/` opens a menu of filters (extension, path, size, date, exclude).
+//! Typing `/` opens a menu of filters (kind, extension, path, size, date,
+//! files or folders).
 //! Picking one writes its prefix (`ext:`) and waits, with a hint, for the
 //! value; Enter then turns `ext:pdf` into a chip that sits in front of the
 //! text. A filter typed by hand becomes a chip the same way. Backspace in an
@@ -17,20 +18,11 @@ pub enum Kind {
     Path,
     Size,
     Date,
-    Exclude,
-    /// Files with a twin: no value.
-    Dupe,
+    /// Files or folders only.
+    Type,
 }
 
-pub const KINDS: [Kind; 7] = [
-    Kind::Category,
-    Kind::Ext,
-    Kind::Path,
-    Kind::Size,
-    Kind::Date,
-    Kind::Dupe,
-    Kind::Exclude,
-];
+pub const KINDS: [Kind; 6] = [Kind::Category, Kind::Type, Kind::Ext, Kind::Path, Kind::Size, Kind::Date];
 
 impl Kind {
     /// What is written in the query.
@@ -41,8 +33,19 @@ impl Kind {
             Kind::Path => "path:",
             Kind::Size => "size:",
             Kind::Date => "dm:",
-            Kind::Exclude => "-",
-            Kind::Dupe => "dupe:",
+            Kind::Type => "type:",
+        }
+    }
+
+    /// The icon in front of it in the `/` menu.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Kind::Category => "icons/shapes.svg",
+            Kind::Type => "icons/folder.svg",
+            Kind::Ext => "icons/file-type.svg",
+            Kind::Path => "icons/folder-tree.svg",
+            Kind::Size => "icons/hard-drive.svg",
+            Kind::Date => "icons/calendar-days.svg",
         }
     }
 
@@ -53,8 +56,7 @@ impl Kind {
             Kind::Path => t().filter_path,
             Kind::Size => t().filter_size,
             Kind::Date => t().filter_date,
-            Kind::Exclude => t().filter_exclude,
-            Kind::Dupe => t().filter_dupe,
+            Kind::Type => t().filter_type,
         }
     }
 
@@ -67,18 +69,12 @@ impl Kind {
             Kind::Path => t().help_path,
             Kind::Size => t().help_size,
             Kind::Date => t().help_date,
-            Kind::Exclude => t().help_exclude,
-            Kind::Dupe => t().hint_dupe,
+            Kind::Type => t().help_type,
         };
         let mut lines = text.lines();
         let what = lines.next().unwrap_or("");
         let examples = lines.filter_map(|l| l.split_once('|')).collect();
         (what, examples)
-    }
-
-    /// Takes no value: picked, it is a chip at once.
-    pub fn bare(self) -> bool {
-        self == Kind::Dupe
     }
 
     /// Whether `/typed` picks this filter: by its name in the current
@@ -91,8 +87,7 @@ impl Kind {
             Kind::Path => &["path", "folder"],
             Kind::Size => &["size"],
             Kind::Date => &["date", "dm", "modified"],
-            Kind::Exclude => &["exclude", "not", "-"],
-            Kind::Dupe => &["dupe", "duplicate", "same"],
+            Kind::Type => &["type", "file", "folder"],
         };
         typed.is_empty()
             || self.label().to_lowercase().starts_with(&typed)
@@ -122,12 +117,12 @@ impl Chip {
         format!("{}{value}", self.kind.prefix())
     }
 
-    /// `ext:pdf`, `크기:>1mb`, `-temp`: a filter with a value, as a chip.
+    /// `ext:pdf`, `크기:>1mb`, `type:folder`: a filter with a value, as a chip.
     pub fn from_token(token: &str) -> Option<Chip> {
         let lower = token.to_lowercase();
-        let kinds: [(&str, Kind); 12] = [
-            ("dupe:", Kind::Dupe),
-            ("중복:", Kind::Dupe),
+        let kinds: [(&str, Kind); 11] = [
+            ("type:", Kind::Type),
+            ("유형:", Kind::Type),
             ("kind:", Kind::Category),
             ("종류:", Kind::Category),
             ("ext:", Kind::Ext),
@@ -137,13 +132,11 @@ impl Chip {
             ("dm:", Kind::Date),
             ("modified:", Kind::Date),
             ("날짜:", Kind::Date),
-            ("-", Kind::Exclude),
         ];
         let (prefix, kind) = kinds.into_iter().find(|(p, _)| lower.starts_with(p))?;
         // The prefix is ASCII or the same length lowercased: cut the original.
         let value = token[prefix.len()..].trim_matches('"').to_string();
-        // `-` alone, or `--x`: not a filter.
-        if (value.is_empty() && !kind.bare()) || (kind == Kind::Exclude && value.starts_with('-')) {
+        if value.is_empty() {
             return None;
         }
         Some(Chip { kind, value })
@@ -215,10 +208,10 @@ pub enum Value {
 pub fn editing(text: &str) -> Option<(Kind, Value)> {
     let word = last_word(text);
     let lower = word.to_lowercase();
-    if let Some(kind) = KINDS.into_iter().find(|k| !k.bare() && lower == k.prefix()) {
+    if let Some(kind) = KINDS.into_iter().find(|k| lower == k.prefix()) {
         return Some((kind, Value::Missing));
     }
-    let chip = Chip::from_token(word).filter(|c| !c.kind.bare())?;
+    let chip = Chip::from_token(word)?;
     let value = if spotty_index::is_filter(word) { Value::Good } else { Value::Bad };
     Some((chip.kind, value))
 }
@@ -233,8 +226,8 @@ mod tests {
         assert_eq!(chip, Chip { kind: Kind::Path, value: "Program Files".into() });
         assert_eq!(chip.token(), "path:\"Program Files\"");
         assert_eq!(Chip::from_token("크기:>1mb").unwrap().token(), "size:>1mb");
-        assert_eq!(Chip::from_token("-temp").unwrap().kind, Kind::Exclude);
-        assert_eq!(Chip::from_token("-"), None);
+        assert_eq!(Chip::from_token("유형:폴더").unwrap().token(), "type:폴더");
+        assert_eq!(Chip::from_token("type:"), None);
         assert_eq!(Chip::from_token("ext:"), None);
         assert_eq!(Chip::from_token("report"), None);
 
@@ -246,7 +239,8 @@ mod tests {
         assert_eq!(editing("report ext:"), Some((Kind::Ext, Value::Missing)));
         assert_eq!(editing("report ext:exe;pdf"), Some((Kind::Ext, Value::Good)));
         assert_eq!(editing("report size:>"), Some((Kind::Size, Value::Bad)));
-        assert_eq!(editing("report -"), Some((Kind::Exclude, Value::Missing)));
+        assert_eq!(editing("report type:"), Some((Kind::Type, Value::Missing)));
+        assert_eq!(editing("report type:folder"), Some((Kind::Type, Value::Good)));
         assert_eq!(editing("report"), None);
     }
 
@@ -256,7 +250,7 @@ mod tests {
     fn every_example_works() {
         for lang in crate::i18n::Lang::ALL {
             crate::i18n::store(lang);
-            for kind in KINDS.into_iter().filter(|k| !k.bare()) {
+            for kind in KINDS {
                 let (what, examples) = kind.help();
                 assert!(!what.is_empty() && examples.len() >= 1, "{lang:?} {kind:?}");
                 for (example, meaning) in examples {
