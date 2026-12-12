@@ -120,7 +120,7 @@ impl FolderPaths {
         let mut paths: Vec<Option<Box<str>>> = vec![None; entries.len()];
         let mut chain = Vec::new();
         for start in 0..entries.len() {
-            if !entries[start].is_dir || paths[start].is_some() {
+            if !entries[start].is_dir() || paths[start].is_some() {
                 continue;
             }
             // Walk up to a folder whose path is known, then build down.
@@ -132,8 +132,8 @@ impl FolderPaths {
             while let Some(id) = chain.pop() {
                 let e = &entries[id as usize];
                 let path = match e.parent {
-                    NO_PARENT => e.lower().to_string(),
-                    p => join(paths[p as usize].as_deref().unwrap_or(""), e.lower()),
+                    NO_PARENT => index.lower_name(e).into_owned(),
+                    p => join(paths[p as usize].as_deref().unwrap_or(""), &index.lower_name(e)),
                 };
                 paths[id as usize] = Some(path.into_boxed_str());
             }
@@ -156,22 +156,27 @@ fn join(folder: &str, name: &str) -> String {
 }
 
 impl Term {
-    fn matches(&self, e: &Entry, folders: Option<&FolderPaths>) -> bool {
+    fn matches(&self, idx: &Index, e: &Entry, folders: Option<&FolderPaths>) -> bool {
         let hit = match &self.filter {
-            Filter::Name(t) => e.lower().contains(t.as_str()),
+            Filter::Name(t) => idx.name_contains(e, t),
             Filter::Ext(exts) => {
-                let ext = e.ext();
-                !ext.is_empty() && exts.iter().any(|x| x == ext)
+                let ext = idx.ext_of(e);
+                !ext.is_empty() && exts.iter().any(|x| same_ext(ext, x))
             }
             Filter::Path(t) => {
                 let folders = folders.expect("folder paths are built for path terms");
                 let parent = folders.of(e.parent);
                 // Inside the folder path alone, or reaching into the name.
-                parent.contains(t.as_str()) || join(parent, e.lower()).contains(t.as_str())
+                parent.contains(t.as_str()) || join(parent, &idx.lower_name(e)).contains(t.as_str())
             }
         };
         hit != self.negated
     }
+}
+
+/// An extension as written against one from the query (lowercase).
+fn same_ext(ext: &str, wanted: &str) -> bool {
+    if ext.is_ascii() { ext.eq_ignore_ascii_case(wanted) } else { crate::lowercase(ext) == wanted }
 }
 
 impl Index {
@@ -189,12 +194,12 @@ impl Index {
             .filter(|(_, e)| {
                 // Roots carry a full path as their name; skip them.
                 e.parent != NO_PARENT
-                    && !e.deleted
-                    && query.terms.iter().all(|t| t.matches(e, folders))
+                    && !e.deleted()
+                    && query.terms.iter().all(|t| t.matches(self, e, folders))
             })
             .map(|(i, _)| i as EntryId)
             .collect();
-        hits.par_sort_by_key(|&id| !self.entries[id as usize].is_dir);
+        hits.par_sort_by_key(|&id| !self.entries[id as usize].is_dir());
         hits
     }
 }

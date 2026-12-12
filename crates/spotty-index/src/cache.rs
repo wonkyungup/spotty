@@ -16,10 +16,11 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::ranks::{Ranks, UNRANKED};
-use crate::{Entry, EntryId, Index, NO_PARENT, Volume};
+use crate::{DIR, Entry, EntryId, Index, NO_PARENT, Volume, name_flags};
 
 const MAGIC: &[u8; 4] = b"SPTY";
-const VERSION: u32 = 2;
+/// 3: names saved together, ahead of the entries.
+const VERSION: u32 = 3;
 
 /// `%LOCALAPPDATA%\Spotty\index.bin`.
 pub(crate) fn cache_path() -> Option<PathBuf> {
@@ -31,7 +32,7 @@ pub(crate) fn save(idx: &Index, path: &Path) -> io::Result<()> {
     let n = idx.entries.len();
     // Keep live entries whose folders are all live too, on drives whose
     // journal is followed.
-    let mut keep: Vec<bool> = idx.entries.iter().map(|e| !e.deleted).collect();
+    let mut keep: Vec<bool> = idx.entries.iter().map(|e| !e.deleted()).collect();
     let saved_roots: Vec<EntryId> = idx
         .volumes
         .iter()
@@ -73,16 +74,16 @@ pub(crate) fn save(idx: &Index, path: &Path) -> io::Result<()> {
     w.write_all(&VERSION.to_le_bytes())?;
 
     w.write_all(&next.to_le_bytes())?;
-    for (i, e) in idx.entries.iter().enumerate() {
-        if !keep[i] {
-            continue;
-        }
-        let flags = e.is_dir as u8 | (e.lower.is_some() as u8) << 1;
-        w.write_all(&[flags])?;
-        write_str(&mut w, &e.name)?;
-        if let Some(lower) = &e.lower {
-            write_str(&mut w, lower)?;
-        }
+    // Every name, one after another, then what each entry holds.
+    let kept = || idx.entries.iter().enumerate().filter(|(i, _)| keep[*i]).map(|(_, e)| e);
+    let names_len: u64 = kept().map(|e| e.name_len as u64).sum();
+    w.write_all(&names_len.to_le_bytes())?;
+    for e in kept() {
+        w.write_all(idx.name_of(e).as_bytes())?;
+    }
+    for e in kept() {
+        w.write_all(&[e.flags & DIR])?;
+        w.write_all(&e.name_len.to_le_bytes())?;
         w.write_all(&map(e.parent).to_le_bytes())?;
         w.write_all(&e.size.to_le_bytes())?;
         w.write_all(&e.modified.to_le_bytes())?;
@@ -161,24 +162,33 @@ pub(crate) fn load(path: &Path) -> io::Result<Index> {
     }
 
     let count = r.u32()? as usize;
+    let names_len = usize::try_from(r.u64()?).ok().filter(|&n| n <= u32::MAX as usize).ok_or_else(bad)?;
+    let names = std::str::from_utf8(r.take(names_len)?).map_err(|_| bad())?.to_owned();
     let mut entries = Vec::with_capacity(count);
+    let mut start = 0;
     for _ in 0..count {
-        let flags = r.take(1)?[0];
-        let name = r.string()?;
-        let lower = if flags & 2 != 0 { Some(r.string()?) } else { None };
+        let is_dir = r.take(1)?[0] & DIR != 0;
+        let name_len = r.u16()?;
+        let end = start + name_len as usize;
+        // Also checks that the name ends between characters.
+        let name = names.get(start..end).ok_or_else(bad)?;
         let parent = r.u32()?;
         if parent != NO_PARENT && parent as usize >= count {
             return Err(bad());
         }
+        let size = r.u64()?;
         entries.push(Entry {
-            name,
-            lower,
+            size: if is_dir { 0 } else { size },
+            name: start as u32,
             parent,
-            is_dir: flags & 1 != 0,
-            size: r.u64()?,
-            modified: r.u64()? as i64,
-            deleted: false,
+            modified: r.u32()?,
+            name_len,
+            flags: name_flags(name) | if is_dir { DIR } else { 0 },
         });
+        start = end;
+    }
+    if start != names.len() {
+        return Err(bad());
     }
     let mut volumes = Vec::new();
     for _ in 0..r.u32()? {
@@ -209,6 +219,7 @@ pub(crate) fn load(path: &Path) -> io::Result<Index> {
 
     let index = Index {
         entries,
+        names,
         deleted: 0,
         ranks: Ranks { name, by_name, folder, exts, stale },
         volumes,
@@ -243,6 +254,9 @@ impl<'a> Reader<'a> {
         let s = self.b.get(self.at..self.at + n).ok_or_else(bad)?;
         self.at += n;
         Ok(s)
+    }
+    fn u16(&mut self) -> io::Result<u16> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
     }
     fn u32(&mut self) -> io::Result<u32> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))

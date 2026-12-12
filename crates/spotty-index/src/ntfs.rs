@@ -24,7 +24,7 @@ use windows::Win32::System::Ioctl::{
     USN_REASON_FILE_DELETE,
 };
 
-use crate::{Entry, EntryId, Index, NO_PARENT, ScanProgress, Volume, cache};
+use crate::{EntryId, Index, NO_PARENT, ScanProgress, Volume, cache};
 
 const ROOT_RECORD: u64 = 5;
 /// Records below this are NTFS metadata ($MFT, $LogFile, ...), except the root.
@@ -42,9 +42,14 @@ const NAMESPACE_DOS: u8 = 2;
 struct Record {
     in_use: bool,
     is_dir: bool,
-    /// Name and parent record from the best `$FILE_NAME` seen so far.
-    name: Option<Box<str>>,
+    /// A `$FILE_NAME` was seen: the best one so far is
+    /// `names[name..name + name_len]`, with `parent`.
+    named: bool,
     name_is_dos: bool,
+    name_len: u16,
+    /// Where the name starts in the scan's buffer of names (one string for
+    /// the whole drive instead of a million small ones).
+    name: u32,
     parent: u64,
     size: u64,
     modified: i64,
@@ -128,7 +133,7 @@ fn decode_runs(runs: &[u8], cluster: u64) -> Vec<(u64, u64)> {
 }
 
 /// Parses one fixed-up record into `records` (which may be its base record).
-fn parse_record(rec: &[u8], number: u64, records: &mut [Record]) {
+fn parse_record(rec: &[u8], number: u64, records: &mut [Record], names: &mut String) {
     let flags = le_u16(rec, 0x16);
     let base = le_u64(rec, 0x20) & 0x0000_FFFF_FFFF_FFFF;
     let target = if base != 0 { base } else { number } as usize;
@@ -171,12 +176,18 @@ fn parse_record(rec: &[u8], number: u64, records: &mut [Record]) {
                     let namespace = v[0x41];
                     let is_dos = namespace == NAMESPACE_DOS;
                     // Prefer a long name over the 8.3 DOS alias.
-                    if (r.name.is_none() || (r.name_is_dos && !is_dos))
+                    if (!r.named || (r.name_is_dos && !is_dos))
                         && v.len() >= 0x42 + name_len * 2
                     {
-                        let units: Vec<u16> =
-                            (0..name_len).map(|k| le_u16(v, 0x42 + k * 2)).collect();
-                        r.name = Some(String::from_utf16_lossy(&units).into_boxed_str());
+                        let units = (0..name_len).map(|k| le_u16(v, 0x42 + k * 2));
+                        let start = names.len();
+                        names.extend(
+                            char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)),
+                        );
+                        // At most 255 UTF-16 units: at most 765 bytes.
+                        r.name = start as u32;
+                        r.name_len = (names.len() - start) as u16;
+                        r.named = true;
                         r.name_is_dos = is_dos;
                         r.parent = le_u64(v, 0) & 0x0000_FFFF_FFFF_FFFF;
                     }
@@ -261,6 +272,7 @@ pub(crate) fn scan_volume(
     // Read every record, extent by extent, in large chunks.
     let already = index.read().unwrap().live_len();
     let mut records = vec![Record::default(); record_count as usize];
+    let mut names = String::new();
     let mut number: u64 = 0;
     let mut buf = vec![0u8; CHUNK_BYTES as usize];
     'extents: for (offset, length) in extents {
@@ -274,7 +286,7 @@ pub(crate) fn scan_volume(
                     break 'extents;
                 }
                 if apply_fixup(rec, sector) {
-                    parse_record(rec, number, &mut records);
+                    parse_record(rec, number, &mut records, &mut names);
                 }
                 number += 1;
             }
@@ -297,7 +309,7 @@ pub(crate) fn scan_volume(
             let r = &records[cur];
             let parent = r.parent as usize;
             if !r.in_use
-                || r.name.is_none()
+                || !r.named
                 || (cur as u64) < FIRST_USER_RECORD
                 || parent >= records.len()
                 || parent == cur
@@ -327,19 +339,26 @@ pub(crate) fn scan_volume(
             next += 1;
         }
     }
-    idx.entries.reserve((next - base) as usize);
-    for (n, r) in records.into_iter().enumerate() {
+    // Exactly the room needed: growing by doubling would leave up to half unused.
+    let name_bytes: usize = (0..records.len())
+        .filter(|&n| state[n] == KEEP)
+        .map(|n| records[n].name_len as usize)
+        .sum();
+    idx.entries.reserve_exact((next - base) as usize);
+    idx.names.reserve_exact(name_bytes + root_str.len());
+    for (n, r) in records.iter().enumerate() {
         if state[n] != KEEP {
             continue;
         }
-        let entry = if n as u64 == ROOT_RECORD {
-            Entry::new(root_str.clone().into(), NO_PARENT, true, 0, r.modified)
+        if n as u64 == ROOT_RECORD {
+            idx.add(&root_str, NO_PARENT, true, 0, r.modified);
         } else {
-            let size = if r.is_dir { 0 } else { r.size };
-            Entry::new(r.name.unwrap(), ids[r.parent as usize], r.is_dir, size, r.modified)
-        };
-        idx.entries.push(entry);
+            let name = &names[r.name as usize..r.name as usize + r.name_len as usize];
+            idx.add(name, ids[r.parent as usize], r.is_dir, r.size, r.modified);
+        }
     }
+    drop(records);
+    drop(names);
     progress.entries.store(idx.live_len(), Ordering::Relaxed);
     let letter = drive_letter(root);
     let (journal_id, next_usn) = journal.map_or((0, 0), |(id, _, next)| (id, next));
@@ -621,7 +640,7 @@ fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>, slot: usiz
                 .record_ids
                 .get(record as usize)
                 .copied()
-                .filter(|&id| id != NO_PARENT && !idx.entries[id as usize].deleted)
+                .filter(|&id| id != NO_PARENT && !idx.entries[id as usize].deleted())
         };
         changes
             .iter()
@@ -635,8 +654,7 @@ fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>, slot: usiz
                 let stat = idx.path(parent).join(&*c.name);
                 Some(match existing {
                     Some(id) => {
-                        let e = &idx.entries[id as usize];
-                        let moved = e.parent != parent || *e.name != *c.name;
+                        let moved = idx.entries[id as usize].parent != parent || idx.name(id) != &*c.name;
                         Op::Update { id, rename: moved.then(|| (c.name.clone(), parent)), stat }
                     }
                     None => Op::Create {
@@ -687,16 +705,17 @@ fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>, slot: usiz
             }
             Op::Update { id, rename, .. } => {
                 if let Some((name, parent)) = rename {
-                    idx.rename(id, name, parent);
+                    idx.rename(id, &name, parent);
                 }
                 idx.set_meta(id, size, modified);
             }
             Op::Create { record, parent, name, is_dir, .. } => {
                 let size = if is_dir { 0 } else { size };
-                let id = idx.push(Entry::new(name, parent, is_dir, size, modified));
+                let id = idx.push(&name, parent, is_dir, size, modified);
                 let ids = &mut idx.volumes[slot].record_ids;
                 let at = record as usize;
                 if at >= ids.len() {
+                    crate::reserve_some(ids, at + 1 - ids.len());
                     ids.resize(at + 1, NO_PARENT);
                 }
                 ids[at] = id;

@@ -121,6 +121,14 @@ impl Spotty {
         let index = shared.index.clone();
         let progress = shared.progress.clone();
 
+        // Closed with the X button or Alt+F4: remember where it was first
+        // (otherwise only the last once-a-second save is kept).
+        let me = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            me.update(cx, |this, cx| this.remember(window, cx)).ok();
+            true
+        });
+
         // Redraw the loading screen while the scan runs; afterwards, search
         // again whenever the change journal reports new changes.
         let poll_task = cx.spawn_in(window, async move |this, cx| {
@@ -543,6 +551,8 @@ impl Spotty {
 
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.len() == 1 {
+            // Ctrl+W on the last tab closes the window: keep where it was.
+            self.remember(window, cx);
             window.remove_window();
             return;
         }

@@ -36,7 +36,7 @@ impl Ranks {
         let n = entries.len();
 
         let mut by_name: Vec<EntryId> = (0..n as EntryId).collect();
-        by_name.par_sort_by(|&a, &b| entries[a as usize].lower().cmp(entries[b as usize].lower()));
+        by_name.par_sort_by(|&a, &b| index.cmp_names(&entries[a as usize], &entries[b as usize]));
         let mut name = vec![0u32; n];
         for (rank, &id) in by_name.iter().enumerate() {
             name[id as usize] = rank as u32;
@@ -44,7 +44,7 @@ impl Ranks {
 
         // Folders grouped under their parent, siblings in name order.
         let mut dirs: Vec<EntryId> = (0..n as EntryId)
-            .filter(|&i| entries[i as usize].is_dir && !entries[i as usize].deleted)
+            .filter(|&i| entries[i as usize].is_dir() && !entries[i as usize].deleted())
             .collect();
         dirs.par_sort_by_key(|&d| ((entries[d as usize].parent as u64) << 32) | name[d as usize] as u64);
         let mut first = vec![u32::MAX; n];
@@ -76,8 +76,21 @@ impl Ranks {
             }
         }
 
-        let exts: HashSet<&str> = entries.par_iter().map(|e| e.ext()).collect();
-        let mut exts: Vec<Box<str>> = exts.into_iter().map(Into::into).collect();
+        // Lowercased; a copy is made only for an extension not seen yet.
+        let exts = entries
+            .par_iter()
+            .fold(HashSet::new, |mut seen: HashSet<Box<str>>, e| {
+                let ext = index.lower_ext(e);
+                if !seen.contains(&*ext) {
+                    seen.insert(ext.into());
+                }
+                seen
+            })
+            .reduce(HashSet::new, |mut a, b| {
+                a.extend(b);
+                a
+            });
+        let mut exts: Vec<Box<str>> = exts.into_iter().collect();
         exts.sort();
 
         Ranks { name, by_name, folder, exts, stale: 0 }
@@ -104,10 +117,10 @@ impl Index {
             Some(&r) if r != UNRANKED => r as u64 * 2 + 1,
             // Added or renamed since the build: find where it would go.
             _ => {
-                let lower = self.entries[id as usize].lower();
+                let e = &self.entries[id as usize];
                 self.ranks
                     .by_name
-                    .partition_point(|&o| self.entries[o as usize].lower() < lower)
+                    .partition_point(|&o| self.cmp_names(&self.entries[o as usize], e).is_lt())
                     as u64
                     * 2
             }
@@ -126,8 +139,8 @@ impl Index {
     }
 
     fn ext_key(&self, id: EntryId) -> u32 {
-        let ext = self.entries[id as usize].ext();
-        self.ranks.exts.partition_point(|e| &**e < ext) as u32
+        let ext = self.lower_ext(&self.entries[id as usize]);
+        self.ranks.exts.partition_point(|e| **e < *ext) as u32
     }
 
     fn sort_key(&self, id: EntryId, key: SortKey) -> u128 {
@@ -145,7 +158,7 @@ impl Index {
             }
             // Folders before files, then by extension.
             SortKey::Kind => {
-                let file = (!e.is_dir) as u128;
+                let file = (!e.is_dir()) as u128;
                 (file << 100) | ((self.ext_key(id) as u128) << 40) | name
             }
             SortKey::Modified => (((e.modified as i128 + (1 << 62)) as u128) << 40) | name,

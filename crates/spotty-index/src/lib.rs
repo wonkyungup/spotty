@@ -1,11 +1,15 @@
 //! Spotty's in-memory file name index.
 //!
-//! Every file and folder under the scanned roots is one [`Entry`]: its name,
-//! the id of its parent (so a path is stored once per folder instead of once
-//! per file), its size and its modification time. Search is a
+//! Every file and folder under the scanned roots is one 24-byte [`Entry`]:
+//! where its name is in one string holding every name, the id of its parent
+//! (so a path is stored once per folder instead of once per file), its size
+//! and its modification time. No lowercase copies are kept: case is ignored
+//! while comparing (byte by byte for ASCII names). Search is a
 //! case-insensitive substring match on names, with filters for extensions,
 //! paths and excluded words (see [`query`]), run in parallel.
 
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -39,42 +43,87 @@ pub type EntryId = u32;
 
 const NO_PARENT: EntryId = EntryId::MAX;
 
-#[derive(Debug)]
+const DIR: u8 = 1;
+/// Removed from disk after the scan; kept so ids stay stable.
+const DELETED: u8 = 2;
+/// The name is lowercase already: searched as it is.
+const LOWER: u8 = 4;
+/// The name is ASCII: case is ignored byte by byte.
+const ASCII: u8 = 8;
+
+/// One file or folder, in 24 bytes; its name is in [`Index::names`].
+#[derive(Debug, Clone, Copy)]
 struct Entry {
-    name: Box<str>,
-    /// Lowercased name, or `None` when it is already lowercase.
-    lower: Option<Box<str>>,
-    parent: EntryId,
-    is_dir: bool,
     /// Bytes; 0 for folders.
     size: u64,
+    /// Where the name starts in [`Index::names`].
+    name: u32,
+    parent: EntryId,
     /// Seconds since the Unix epoch; 0 when unknown.
-    modified: i64,
-    /// Removed from disk after the scan; kept so ids stay stable.
-    deleted: bool,
+    modified: u32,
+    name_len: u16,
+    /// [`DIR`], [`DELETED`], [`LOWER`], [`ASCII`].
+    flags: u8,
 }
 
 impl Entry {
-    fn new(name: Box<str>, parent: EntryId, is_dir: bool, size: u64, modified: i64) -> Self {
-        let lowered = name.to_lowercase();
-        let lower = (*lowered != *name).then(|| lowered.into_boxed_str());
-        Self { name, lower, parent, is_dir, size, modified, deleted: false }
+    fn is_dir(&self) -> bool {
+        self.flags & DIR != 0
     }
 
-    fn lower(&self) -> &str {
-        self.lower.as_deref().unwrap_or(&self.name)
+    fn deleted(&self) -> bool {
+        self.flags & DELETED != 0
     }
+}
 
-    /// Lowercased extension, "" for folders and files without one.
-    fn ext(&self) -> &str {
-        if self.is_dir {
-            return "";
-        }
-        match self.lower().rsplit_once('.') {
-            Some((stem, ext)) if !stem.is_empty() => ext,
-            _ => "",
-        }
+/// [`LOWER`] and [`ASCII`], as they apply to a name.
+fn name_flags(name: &str) -> u8 {
+    if name.is_ascii() {
+        ASCII | if name.bytes().any(|b| b.is_ascii_uppercase()) { 0 } else { LOWER }
+    } else {
+        let lower = name.chars().all(|c| {
+            let mut l = c.to_lowercase();
+            l.next() == Some(c) && l.next().is_none()
+        });
+        if lower { LOWER } else { 0 }
     }
+}
+
+/// Times are kept as unsigned seconds: before 1970 or after 2106 is unknown.
+fn stored_time(t: i64) -> u32 {
+    u32::try_from(t).unwrap_or(0)
+}
+
+/// Lowercased one character at a time, the way names are compared.
+fn lowercase(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// Whether `hay` holds `needle` (lowercase ASCII), ignoring case.
+fn contains_ignore_ascii_case(hay: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else { return true };
+    if needle.len() > hay.len() {
+        return false;
+    }
+    let upper = first.to_ascii_uppercase();
+    (0..=hay.len() - needle.len()).any(|i| {
+        let c = hay[i];
+        (c == first || c == upper) && hay[i + 1..i + needle.len()].eq_ignore_ascii_case(rest)
+    })
+}
+
+/// Makes room for `more` items, growing by a sixteenth instead of doubling.
+/// A full index is tens of MB held exactly: doubling it for the first file
+/// the change journal adds would leave as much again unused.
+fn reserve_some<T>(v: &mut Vec<T>, more: usize) {
+    if v.capacity() - v.len() < more {
+        v.reserve_exact(more.max(v.len() / 16).max(1024));
+    }
+}
+
+thread_local! {
+    /// Room to lowercase a non-ASCII name in while searching.
+    static LOWERED: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// What to order search results by.
@@ -91,6 +140,9 @@ pub enum SortKey {
 #[derive(Debug, Default)]
 pub struct Index {
     entries: Vec<Entry>,
+    /// Every name, one after another. A rename adds the new name at the end
+    /// and leaves the old one unused until the index is saved and loaded.
+    names: String,
     deleted: usize,
     /// Precomputed sort orders.
     ranks: Ranks,
@@ -127,16 +179,134 @@ impl Index {
         self.entries.len() - self.deleted
     }
 
-    fn push(&mut self, entry: Entry) -> EntryId {
-        self.entries.push(entry);
-        self.ranks.note_added();
+    /// Adds an entry found by a scan (which builds the sort orders after).
+    fn add(&mut self, name: &str, parent: EntryId, is_dir: bool, size: u64, modified: i64) -> EntryId {
+        let (start, name_len, flags) = self.store_name(name);
+        reserve_some(&mut self.entries, 1);
+        self.entries.push(Entry {
+            size: if is_dir { 0 } else { size },
+            name: start,
+            parent,
+            modified: stored_time(modified),
+            name_len,
+            flags: flags | if is_dir { DIR } else { 0 },
+        });
         (self.entries.len() - 1) as EntryId
+    }
+
+    /// Adds an entry after the sort orders were built.
+    fn push(&mut self, name: &str, parent: EntryId, is_dir: bool, size: u64, modified: i64) -> EntryId {
+        let id = self.add(name, parent, is_dir, size, modified);
+        self.ranks.note_added();
+        id
+    }
+
+    /// Appends a name to [`Self::names`]: where it starts, its length, its flags.
+    fn store_name(&mut self, name: &str) -> (u32, u16, u8) {
+        let mut len = name.len().min(u16::MAX as usize);
+        while !name.is_char_boundary(len) {
+            len -= 1;
+        }
+        let name = &name[..len];
+        let start = self.names.len() as u32;
+        if self.names.capacity() - self.names.len() < len {
+            self.names.reserve_exact(len.max(self.names.len() / 16).max(64 * 1024));
+        }
+        self.names.push_str(name);
+        (start, len as u16, name_flags(name))
+    }
+
+    /// What the index holds, in MB, for the log.
+    pub fn memory_report(&self) -> String {
+        let mb = |b: usize| b as f64 / 1048576.0;
+        let r = &self.ranks;
+        #[cfg(windows)]
+        let records: usize = self.volumes.iter().map(|v| v.record_ids.capacity() * 4).sum();
+        #[cfg(not(windows))]
+        let records = 0;
+        format!(
+            "entries {:.1} MB ({} of {}), names {:.1} MB ({} used), ranks {:.1} MB, record ids {:.1} MB",
+            mb(self.entries.capacity() * std::mem::size_of::<Entry>()),
+            self.entries.len(),
+            self.entries.capacity(),
+            mb(self.names.capacity()),
+            self.names.len(),
+            mb((r.name.capacity() + r.by_name.capacity() + r.folder.capacity()) * 4),
+            mb(records),
+        )
+    }
+
+    /// Gives back the room left over from growing while scanning.
+    fn shrink_to_fit(&mut self) {
+        self.entries.shrink_to_fit();
+        self.names.shrink_to_fit();
+    }
+
+    fn name_of(&self, e: &Entry) -> &str {
+        let start = e.name as usize;
+        &self.names[start..start + e.name_len as usize]
+    }
+
+    /// The name lowercased; borrowed when it already is.
+    fn lower_name(&self, e: &Entry) -> Cow<'_, str> {
+        let name = self.name_of(e);
+        if e.flags & LOWER != 0 { Cow::Borrowed(name) } else { Cow::Owned(lowercase(name)) }
+    }
+
+    /// Whether the name holds `needle` (lowercase), case ignored.
+    fn name_contains(&self, e: &Entry, needle: &str) -> bool {
+        let name = self.name_of(e);
+        if e.flags & LOWER != 0 {
+            name.contains(needle)
+        } else if e.flags & ASCII != 0 {
+            // An ASCII name lowercases to ASCII: nothing else can be in it.
+            needle.is_ascii() && contains_ignore_ascii_case(name.as_bytes(), needle.as_bytes())
+        } else {
+            LOWERED.with_borrow_mut(|buf| {
+                buf.clear();
+                buf.extend(name.chars().flat_map(char::to_lowercase));
+                buf.contains(needle)
+            })
+        }
+    }
+
+    /// Extension as written in the name, "" for folders and files without one.
+    fn ext_of(&self, e: &Entry) -> &str {
+        if e.is_dir() {
+            return "";
+        }
+        match self.name_of(e).rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() => ext,
+            _ => "",
+        }
+    }
+
+    /// The extension lowercased; borrowed when it already is.
+    fn lower_ext(&self, e: &Entry) -> Cow<'_, str> {
+        let ext = self.ext_of(e);
+        if e.flags & LOWER != 0 || (ext.is_ascii() && !ext.bytes().any(|b| b.is_ascii_uppercase())) {
+            Cow::Borrowed(ext)
+        } else {
+            Cow::Owned(lowercase(ext))
+        }
+    }
+
+    /// Name order: the lowercased names compared, without lowercasing them.
+    fn cmp_names(&self, a: &Entry, b: &Entry) -> std::cmp::Ordering {
+        let (x, y) = (self.name_of(a), self.name_of(b));
+        if a.flags & b.flags & LOWER != 0 {
+            x.cmp(y)
+        } else if a.flags & b.flags & ASCII != 0 {
+            x.bytes().map(|c| c.to_ascii_lowercase()).cmp(y.bytes().map(|c| c.to_ascii_lowercase()))
+        } else {
+            x.chars().flat_map(char::to_lowercase).cmp(y.chars().flat_map(char::to_lowercase))
+        }
     }
 
     fn mark_deleted(&mut self, id: EntryId) {
         let e = &mut self.entries[id as usize];
-        if !e.deleted {
-            e.deleted = true;
+        if !e.deleted() {
+            e.flags |= DELETED;
             self.deleted += 1;
         }
     }
@@ -181,27 +351,28 @@ impl Index {
     }
 
     /// Renames or moves an entry in place.
-    fn rename(&mut self, id: EntryId, name: Box<str>, parent: EntryId) {
+    fn rename(&mut self, id: EntryId, name: &str, parent: EntryId) {
         self.ranks.invalidate(id);
+        let (start, name_len, flags) = self.store_name(name);
         let e = &mut self.entries[id as usize];
-        let fresh = Entry::new(name, parent, e.is_dir, e.size, e.modified);
-        e.name = fresh.name;
-        e.lower = fresh.lower;
+        e.name = start;
+        e.name_len = name_len;
+        e.flags = (e.flags & (DIR | DELETED)) | flags;
         e.parent = parent;
     }
 
     fn set_meta(&mut self, id: EntryId, size: u64, modified: i64) {
         let e = &mut self.entries[id as usize];
-        e.size = if e.is_dir { 0 } else { size };
-        e.modified = modified;
+        e.size = if e.is_dir() { 0 } else { size };
+        e.modified = stored_time(modified);
     }
 
     pub fn name(&self, id: EntryId) -> &str {
-        &self.entries[id as usize].name
+        self.name_of(&self.entries[id as usize])
     }
 
     pub fn is_dir(&self, id: EntryId) -> bool {
-        self.entries[id as usize].is_dir
+        self.entries[id as usize].is_dir()
     }
 
     pub fn size(&self, id: EntryId) -> u64 {
@@ -210,14 +381,12 @@ impl Index {
 
     /// Seconds since the Unix epoch, 0 when unknown.
     pub fn modified(&self, id: EntryId) -> i64 {
-        self.entries[id as usize].modified
+        self.entries[id as usize].modified as i64
     }
 
     /// Extension as written in the name (not lowercased), "" if none.
     pub fn extension(&self, id: EntryId) -> &str {
-        let e = &self.entries[id as usize];
-        let len = e.ext().len();
-        if len == 0 { "" } else { &e.name[e.name.len() - len..] }
+        self.ext_of(&self.entries[id as usize])
     }
 
     /// Full path of an entry, rebuilt from its parents.
@@ -226,7 +395,7 @@ impl Index {
         let mut cur = id;
         while cur != NO_PARENT {
             let entry = &self.entries[cur as usize];
-            parts.push(&*entry.name);
+            parts.push(self.name_of(entry));
             cur = entry.parent;
         }
         let mut path = PathBuf::new();
@@ -339,6 +508,7 @@ fn start_scan(
                 if let Some(rest) = ntfs::load_cached(&roots, &index, &p) {
                     p.used_mft.store(true, Ordering::Relaxed);
                     p.done.store(true, Ordering::Release);
+                    log(&format!("index: {}", index.read().unwrap().memory_report()));
                     shown = true;
                     todo = rest;
                 }
@@ -359,8 +529,10 @@ fn start_scan(
                 }
                 scan_root(&root, &excluded, &index, &p);
             }
+            write_index(&index).shrink_to_fit();
             // Sort orders for the whole index, before anything is shown.
             rebuild_ranks(&index);
+            log(&format!("index: {}", index.read().unwrap().memory_report()));
             p.entries.store(index.read().unwrap().live_len(), Ordering::Relaxed);
             if shown {
                 // Already on screen: have the views search again.
@@ -486,14 +658,11 @@ pub(crate) fn rebuild_ranks(index: &RwLock<Index>) {
 
 const BATCH: usize = 20_000;
 
-type Pending = Vec<(Entry, Option<PathBuf>)>;
+/// Name, parent, is a folder, size, modified, the folder's path to read.
+type Pending = Vec<(String, EntryId, bool, u64, i64, Option<PathBuf>)>;
 
 fn scan_root(root: &Path, excluded: &[PathBuf], index: &RwLock<Index>, progress: &ScanProgress) {
-    let root_id = {
-        let mut idx = write_index(index);
-        idx.entries.push(Entry::new(root.to_string_lossy().into(), NO_PARENT, true, 0, 0));
-        (idx.entries.len() - 1) as EntryId
-    };
+    let root_id = write_index(index).add(&root.to_string_lossy(), NO_PARENT, true, 0, 0);
 
     // Folders still to read, with their entry id.
     let mut stack: Vec<(PathBuf, EntryId)> = vec![(root.to_path_buf(), root_id)];
@@ -501,9 +670,8 @@ fn scan_root(root: &Path, excluded: &[PathBuf], index: &RwLock<Index>, progress:
 
     let flush = |batch: &mut Pending, stack: &mut Vec<(PathBuf, EntryId)>| {
         let mut idx = write_index(index);
-        for (entry, dir_path) in batch.drain(..) {
-            let id = idx.entries.len() as EntryId;
-            idx.entries.push(entry);
+        for (name, parent, is_dir, size, modified, dir_path) in batch.drain(..) {
+            let id = idx.add(&name, parent, is_dir, size, modified);
             if let Some(path) = dir_path {
                 stack.push((path, id));
             }
@@ -515,7 +683,7 @@ fn scan_root(root: &Path, excluded: &[PathBuf], index: &RwLock<Index>, progress:
         let Ok(read) = fs::read_dir(&dir) else { continue };
         for item in read.flatten() {
             let Ok(ft) = item.file_type() else { continue };
-            let name = item.file_name().to_string_lossy().into_owned().into_boxed_str();
+            let name = item.file_name().to_string_lossy().into_owned();
             // On Windows, symlinks and junctions report is_symlink, not is_dir.
             let is_dir = ft.is_dir();
             // On Windows this comes from the directory listing, no extra call.
@@ -532,7 +700,7 @@ fn scan_root(root: &Path, excluded: &[PathBuf], index: &RwLock<Index>, progress:
             let dir_path = is_dir
                 .then(|| item.path())
                 .filter(|p| !excluded.iter().any(|x| x == p));
-            batch.push((Entry::new(name, dir_id, is_dir, size, modified), dir_path));
+            batch.push((name, dir_id, is_dir, size, modified, dir_path));
             if batch.len() >= BATCH {
                 flush(&mut batch, &mut stack);
             }
@@ -665,7 +833,7 @@ mod tests {
         {
             let mut idx = index.write().unwrap();
             let alpha = idx.search("alpha")[0];
-            idx.push(Entry::new("aaa_new.txt".into(), alpha, false, 1, 1));
+            idx.push("aaa_new.txt", alpha, false, 1, 1);
         }
         let idx = index.read().unwrap();
         let mut all = idx.search("");
@@ -674,6 +842,43 @@ mod tests {
         idx.sort(&mut all, SortKey::Name, true);
         assert_eq!(idx.name(*all.last().unwrap()), "aaa_new.txt");
         fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn names_ignore_case_without_copies() {
+        assert_eq!(std::mem::size_of::<Entry>(), 24);
+        let mut idx = Index::default();
+        let root = idx.push("C:\\", NO_PARENT, true, 0, 0);
+        let names = ["Report.PDF", "보고서 Final.docx", "ÄRGER.txt", "plain.md", "한글.HWP", "Ελλάδα.TXT"];
+        for n in names {
+            idx.push(n, root, false, 1, 1);
+        }
+        let found = |idx: &Index, q: &str| {
+            idx.search(q).iter().map(|&id| idx.name(id).to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(found(&idx, "REPORT"), ["Report.PDF"]);
+        assert_eq!(found(&idx, "final"), ["보고서 Final.docx"]);
+        assert_eq!(found(&idx, "보고서 fin"), ["보고서 Final.docx"]);
+        assert_eq!(found(&idx, "ärger"), ["ÄRGER.txt"]);
+        assert_eq!(found(&idx, "ΕΛΛ"), ["Ελλάδα.TXT"]);
+        assert_eq!(found(&idx, "ext:pdf;hwp"), ["Report.PDF", "한글.HWP"]);
+        assert!(found(&idx, "ä.pdf").is_empty(), "letters an ASCII name cannot hold");
+        assert_eq!(idx.extension(1), "PDF");
+
+        idx.ranks = Ranks::build(&idx);
+        let mut all = idx.search("");
+        idx.sort(&mut all, SortKey::Name, false);
+        let sorted: Vec<&str> = all.iter().map(|&id| idx.name(id)).collect();
+        assert_eq!(sorted, ["plain.md", "Report.PDF", "ÄRGER.txt", "Ελλάδα.TXT", "보고서 Final.docx", "한글.HWP"]);
+        idx.sort(&mut all, SortKey::Kind, false);
+        assert_eq!(idx.name(all[0]), "보고서 Final.docx", "docx < hwp < md < pdf < txt");
+
+        idx.rename(1, "zeta.md", root);
+        assert_eq!(found(&idx, "zeta"), ["zeta.md"]);
+        assert!(found(&idx, "report").is_empty());
+        idx.sort(&mut all, SortKey::Name, false);
+        // plain, zeta, ärger, ελλάδα, 보고서, 한글: renamed, it sorts by its new name.
+        assert_eq!(idx.name(all[1]), "zeta.md");
     }
 }
 
@@ -687,7 +892,7 @@ mod bench {
     #[ignore]
     fn sort_1_6m() {
         let mut idx = Index::default();
-        idx.push(Entry::new("C:\\".into(), NO_PARENT, true, 0, 0));
+        idx.push("C:\\", NO_PARENT, true, 0, 0);
         let mut seed = 12345u64;
         let mut rnd = || {
             seed ^= seed << 13;
@@ -700,7 +905,7 @@ mod bench {
             let parent = dirs[(rnd() as usize) % dirs.len()];
             let is_dir = rnd() % 10 == 0;
             let name = format!("Name{:x}_{i}.{}", rnd() % 100_000, ["txt", "dll", "png", "md"][(rnd() % 4) as usize]);
-            let id = idx.push(Entry::new(name.into(), parent, is_dir, rnd() % 1_000_000, (rnd() % 1_000_000_000) as i64));
+            let id = idx.push(&name, parent, is_dir, rnd() % 1_000_000, (rnd() % 1_000_000_000) as i64);
             if is_dir {
                 dirs.push(id);
             }
@@ -711,6 +916,11 @@ mod bench {
         let t = Instant::now();
         let all = idx.search("");
         println!("search all ({}): {:?}", all.len(), t.elapsed());
+        for q in ["name1a", "NAME", "_15", "ext:png", "zzz"] {
+            let t = Instant::now();
+            let n = idx.search(q).len();
+            println!("search {q:?} ({n}): {:?}", t.elapsed());
+        }
         for key in [SortKey::Name, SortKey::Path, SortKey::Modified, SortKey::Kind, SortKey::Size] {
             let mut ids = all.clone();
             let t = Instant::now();
