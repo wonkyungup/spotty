@@ -1,0 +1,375 @@
+//! The UI's words in each language Spotty speaks. The language starts as the
+//! system's (or the one picked last time) and can be changed from the toolbar.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use crate::group;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    Ko,
+    En,
+    Ja,
+    Zh,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 4] = [Lang::Ko, Lang::En, Lang::Ja, Lang::Zh];
+
+    /// The language's own name for itself, for the language menu.
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Lang::Ko => "한국어",
+            Lang::En => "English",
+            Lang::Ja => "日本語",
+            Lang::Zh => "简体中文",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::Ko => "ko",
+            Lang::En => "en",
+            Lang::Ja => "ja",
+            Lang::Zh => "zh-CN",
+        }
+    }
+
+    /// From a locale name such as "ko-KR", "en_US.UTF-8" or "zh-Hans-CN".
+    pub fn from_locale(name: &str) -> Option<Lang> {
+        let primary = name
+            .split(['-', '_', '.'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match primary.as_str() {
+            "ko" => Some(Lang::Ko),
+            "en" => Some(Lang::En),
+            "ja" => Some(Lang::Ja),
+            "zh" => Some(Lang::Zh),
+            _ => None,
+        }
+    }
+}
+
+static LANG: AtomicU8 = AtomicU8::new(0);
+
+pub fn lang() -> Lang {
+    Lang::ALL[LANG.load(Ordering::Relaxed) as usize]
+}
+
+/// Picks the starting language: the one saved last time, else the system's,
+/// else English.
+pub fn init() {
+    let saved = settings_file()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| Lang::from_locale(s.trim()));
+    let lang = saved
+        .or_else(|| system_locale().and_then(|l| Lang::from_locale(&l)))
+        .unwrap_or(Lang::En);
+    store(lang);
+}
+
+/// Switches language and remembers the choice for the next launch.
+pub fn set(lang: Lang) {
+    store(lang);
+    if let Some(path) = settings_file() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, lang.code());
+    }
+}
+
+fn store(lang: Lang) {
+    let ix = Lang::ALL.iter().position(|&l| l == lang).unwrap_or(0);
+    LANG.store(ix as u8, Ordering::Relaxed);
+    // gpui-component's own words (input context menu and the like).
+    gpui_component::set_locale(lang.code());
+}
+
+fn settings_file() -> Option<std::path::PathBuf> {
+    crate::dirs_local().map(|d| d.join("language.txt"))
+}
+
+fn system_locale() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Globalization::GetUserDefaultLocaleName;
+        let mut buf = [0u16; 85];
+        let n = unsafe { GetUserDefaultLocaleName(&mut buf) };
+        if n > 1 {
+            return Some(String::from_utf16_lossy(&buf[..n as usize - 1]));
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .filter_map(|v| std::env::var(v).ok())
+            .find(|v| !v.is_empty() && v != "C" && v != "POSIX")
+    }
+}
+
+/// Every fixed string the UI shows.
+pub struct Text {
+    pub search: &'static str,
+    pub all_files: &'static str,
+    pub light: &'static str,
+    pub dark: &'static str,
+    pub follow_system: &'static str,
+    pub details: &'static str,
+    pub sniffing: &'static str,
+    pub what_to_find: &'static str,
+    pub select_for_details: &'static str,
+    pub kind: &'static str,
+    pub size: &'static str,
+    pub location: &'static str,
+    pub modified: &'static str,
+    pub name: &'static str,
+    pub path: &'static str,
+    pub properties: &'static str,
+    pub live_on: &'static str,
+    pub live_off: &'static str,
+    pub rescan: &'static str,
+    pub restart_admin: &'static str,
+    pub open_location: &'static str,
+    pub folder: &'static str,
+    pub file: &'static str,
+    pub nothing_found: &'static str,
+    pub nothing_found_hint: &'static str,
+    pub language: &'static str,
+}
+
+const KO: Text = Text {
+    search: "검색",
+    all_files: "모든 파일",
+    light: "라이트",
+    dark: "다크",
+    follow_system: "시스템 설정 따르기",
+    details: "세부 정보",
+    sniffing: "킁킁, 파일 냄새 맡는 중",
+    what_to_find: "무엇을 찾아볼까요?",
+    select_for_details: "세부 정보를 보려면 항목을 선택하세요.",
+    kind: "유형",
+    size: "크기",
+    location: "파일 위치",
+    modified: "수정한 날짜",
+    name: "이름",
+    path: "경로",
+    properties: "속성",
+    live_on: "실시간 반영 중",
+    live_off: "실시간 반영 꺼짐",
+    rescan: "다시 색인",
+    restart_admin: "관리자 권한으로 다시 실행",
+    open_location: "파일 위치 열기(&I)",
+    folder: "파일 폴더",
+    file: "파일",
+    nothing_found: "킁킁… 아무 냄새도 안 나요",
+    nothing_found_hint: "다른 이름이나 더 짧은 단어로 찾아보세요.",
+    language: "언어",
+};
+
+const EN: Text = Text {
+    search: "Search",
+    all_files: "All files",
+    light: "Light",
+    dark: "Dark",
+    follow_system: "Use system setting",
+    details: "Details",
+    sniffing: "Sniffing out your files",
+    what_to_find: "What shall we fetch?",
+    select_for_details: "Select an item to see its details.",
+    kind: "Type",
+    size: "Size",
+    location: "Location",
+    modified: "Date modified",
+    name: "Name",
+    path: "Path",
+    properties: "Properties",
+    live_on: "live updates on",
+    live_off: "live updates off",
+    rescan: "Index again",
+    restart_admin: "Restart as administrator",
+    open_location: "Open file locat&ion",
+    folder: "File folder",
+    file: "File",
+    nothing_found: "Sniff… no scent of that",
+    nothing_found_hint: "Try another name or a shorter word.",
+    language: "Language",
+};
+
+const JA: Text = Text {
+    search: "検索",
+    all_files: "すべてのファイル",
+    light: "ライト",
+    dark: "ダーク",
+    follow_system: "システム設定に従う",
+    details: "詳細",
+    sniffing: "クンクン、ファイルのにおいを探索中",
+    what_to_find: "何を探しましょうか？",
+    select_for_details: "項目を選択すると詳細が表示されます。",
+    kind: "種類",
+    size: "サイズ",
+    location: "場所",
+    modified: "更新日時",
+    name: "名前",
+    path: "パス",
+    properties: "プロパティ",
+    live_on: "リアルタイム更新中",
+    live_off: "リアルタイム更新オフ",
+    rescan: "再インデックス",
+    restart_admin: "管理者として再起動",
+    open_location: "ファイルの場所を開く(&I)",
+    folder: "ファイル フォルダー",
+    file: "ファイル",
+    nothing_found: "クンクン… においが見つかりません",
+    nothing_found_hint: "別の名前や短い言葉で探してみてください。",
+    language: "言語",
+};
+
+const ZH: Text = Text {
+    search: "搜索",
+    all_files: "所有文件",
+    light: "浅色",
+    dark: "深色",
+    follow_system: "跟随系统设置",
+    details: "详细信息",
+    sniffing: "嗅嗅，正在寻找文件",
+    what_to_find: "想找点什么？",
+    select_for_details: "选择一个项目以查看详细信息。",
+    kind: "类型",
+    size: "大小",
+    location: "位置",
+    modified: "修改日期",
+    name: "名称",
+    path: "路径",
+    properties: "属性",
+    live_on: "实时更新中",
+    live_off: "实时更新已关闭",
+    rescan: "重新索引",
+    restart_admin: "以管理员身份重新启动",
+    open_location: "打开文件所在的位置(&I)",
+    folder: "文件夹",
+    file: "文件",
+    nothing_found: "嗅嗅……什么气味都没有",
+    nothing_found_hint: "试试别的名称或更短的词。",
+    language: "语言",
+};
+
+/// The current language's strings.
+pub fn t() -> &'static Text {
+    match lang() {
+        Lang::Ko => &KO,
+        Lang::En => &EN,
+        Lang::Ja => &JA,
+        Lang::Zh => &ZH,
+    }
+}
+
+// ---- Strings with numbers in them.
+
+/// "1,234개 찾음" / "1,234 found"
+pub fn found(n: usize) -> String {
+    let n = group(n);
+    match lang() {
+        Lang::Ko => format!("{n}개 찾음"),
+        Lang::En => format!("{n} found"),
+        Lang::Ja => format!("{n} 件見つかりました"),
+        Lang::Zh => format!("已找到 {n} 个"),
+    }
+}
+
+/// "1,234개 항목" / "1,234 items"
+pub fn items(n: usize) -> String {
+    let g = group(n);
+    match lang() {
+        Lang::Ko => format!("{g}개 항목"),
+        Lang::En if n == 1 => "1 item".into(),
+        Lang::En => format!("{g} items"),
+        Lang::Ja => format!("{g} 個の項目"),
+        Lang::Zh => format!("{g} 个项目"),
+    }
+}
+
+/// "3개 항목 선택함" / "3 items selected"
+pub fn selected(n: usize) -> String {
+    let g = group(n);
+    match lang() {
+        Lang::Ko => format!("{g}개 항목 선택함"),
+        Lang::En if n == 1 => "1 item selected".into(),
+        Lang::En => format!("{g} items selected"),
+        Lang::Ja => format!("{g} 個の項目を選択"),
+        Lang::Zh => format!("已选择 {g} 个项目"),
+    }
+}
+
+/// "파일 3개 · 1.20 MB" / "3 files · 1.20 MB"
+pub fn files_total(n: usize, size: &str) -> String {
+    let g = group(n);
+    match lang() {
+        Lang::Ko => format!("파일 {g}개 · {size}"),
+        Lang::En if n == 1 => format!("1 file · {size}"),
+        Lang::En => format!("{g} files · {size}"),
+        Lang::Ja => format!("ファイル {g} 個 · {size}"),
+        Lang::Zh => format!("{g} 个文件 · {size}"),
+    }
+}
+
+/// "색인 중… 1,234" / "Indexing… 1,234"
+pub fn indexing(n: usize) -> String {
+    let g = group(n);
+    match lang() {
+        Lang::Ko => format!("색인 중… {g}"),
+        Lang::En => format!("Indexing… {g}"),
+        Lang::Ja => format!("インデックス作成中… {g}"),
+        Lang::Zh => format!("正在索引… {g}"),
+    }
+}
+
+/// "전체 1,234개" / "1,234 in total"
+pub fn total(n: usize) -> String {
+    let g = group(n);
+    match lang() {
+        Lang::Ko => format!("전체 {g}개"),
+        Lang::En => format!("{g} in total"),
+        Lang::Ja => format!("全 {g} 件"),
+        Lang::Zh => format!("共 {g} 个"),
+    }
+}
+
+/// "TXT 파일" / "TXT File"
+pub fn ext_file(ext: &str) -> String {
+    let ext = ext.to_uppercase();
+    match lang() {
+        Lang::Ko => format!("{ext} 파일"),
+        Lang::En => format!("{ext} File"),
+        Lang::Ja => format!("{ext} ファイル"),
+        Lang::Zh => format!("{ext} 文件"),
+    }
+}
+
+/// The time part of a date, as Explorer shows it in each language.
+pub fn clock(pm: bool, hour12: u32, hour24: u32, minute: u32) -> String {
+    match lang() {
+        Lang::Ko => format!("{} {hour12}:{minute:02}", if pm { "오후" } else { "오전" }),
+        Lang::En => format!("{hour12}:{minute:02} {}", if pm { "PM" } else { "AM" }),
+        Lang::Ja | Lang::Zh => format!("{hour24}:{minute:02}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Lang;
+
+    #[test]
+    fn locales_map_to_languages() {
+        assert_eq!(Lang::from_locale("ko-KR"), Some(Lang::Ko));
+        assert_eq!(Lang::from_locale("en_US.UTF-8"), Some(Lang::En));
+        assert_eq!(Lang::from_locale("ja-JP"), Some(Lang::Ja));
+        assert_eq!(Lang::from_locale("zh-Hans-CN"), Some(Lang::Zh));
+        assert_eq!(Lang::from_locale("zh-CN"), Some(Lang::Zh));
+        assert_eq!(Lang::from_locale("fr-FR"), None);
+    }
+}

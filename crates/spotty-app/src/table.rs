@@ -2,21 +2,36 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use chrono::{DateTime, Local, Timelike};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::table::{Column, TableDelegate, TableState};
-use gpui_component::{ActiveTheme, Icon, IconName, h_flex};
+use gpui_component::{ActiveTheme, Icon, IconName, StyledExt, h_flex, v_flex};
 use spotty_index::{EntryId, Index, SortKey};
 
-pub(crate) const COLUMNS: [(SortKey, &str, &str, f32); 5] = [
-    (SortKey::Name, "name", "이름", 320.),
-    (SortKey::Path, "path", "경로", 360.),
-    (SortKey::Modified, "modified", "수정한 날짜", 150.),
-    (SortKey::Kind, "kind", "유형", 110.),
-    (SortKey::Size, "size", "크기", 110.),
+use crate::i18n::{self, t};
+
+pub(crate) const COLUMNS: [(SortKey, &str, f32); 5] = [
+    (SortKey::Name, "name", 320.),
+    (SortKey::Path, "path", 360.),
+    (SortKey::Modified, "modified", 150.),
+    (SortKey::Kind, "kind", 110.),
+    (SortKey::Size, "size", 110.),
 ];
+
+/// A column's header, in the current language.
+fn column_title(key: SortKey) -> &'static str {
+    let t = t();
+    match key {
+        SortKey::Name => t.name,
+        SortKey::Path => t.path,
+        SortKey::Modified => t.modified,
+        SortKey::Kind => t.kind,
+        SortKey::Size => t.size,
+    }
+}
 
 pub struct ResultsTable {
     index: Arc<RwLock<Index>>,
@@ -35,7 +50,7 @@ impl ResultsTable {
     pub fn new(index: Arc<RwLock<Index>>) -> Self {
         let columns = COLUMNS
             .iter()
-            .map(|&(_, id, name, width)| Column::new(id, name).width(px(width)))
+            .map(|&(key, id, width)| Column::new(id, column_title(key)).width(px(width)))
             .collect();
         // Like Explorer: by name to start with.
         Self {
@@ -159,6 +174,59 @@ impl TableDelegate for ResultsTable {
             }))
     }
 
+    /// No results: the Spotty dog sniffs back and forth, finding nothing.
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(
+                div()
+                    .relative()
+                    .w(px(160.))
+                    .h(px(70.))
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .text_size(px(48.))
+                            .child("🐕")
+                            .with_animation(
+                                "sniff",
+                                Animation::new(Duration::from_millis(2600)).repeat(),
+                                |d, t| {
+                                    // Nose to the ground, left and right, with a little bob.
+                                    let sway = (t * std::f32::consts::TAU).sin();
+                                    let bob = (t * std::f32::consts::TAU * 4.0).sin().abs() * 3.0;
+                                    d.left(px(50.0 + sway * 40.0)).bottom(px(bob))
+                                },
+                            ),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .text_lg()
+                            .text_color(muted)
+                            .child("?")
+                            .with_animation(
+                                "puzzled",
+                                Animation::new(Duration::from_millis(1300)).repeat(),
+                                |d, t| d.opacity(0.35 + 0.65 * (t * std::f32::consts::PI).sin()),
+                            ),
+                    ),
+            )
+            .child(div().text_sm().font_semibold().child(t().nothing_found))
+            .child(div().text_xs().text_color(muted).child(t().nothing_found_hint))
+    }
+
     fn render_th(
         &mut self,
         col_ix: usize,
@@ -191,7 +259,7 @@ impl TableDelegate for ResultsTable {
             }))
             // Like Explorer, every header label is left-aligned (sizes themselves
             // are right-aligned), with the caret at the far edge.
-            .child(COLUMNS[col_ix].2)
+            .child(column_title(key))
             .child(div().w(px(12.)).children(caret))
     }
 
@@ -261,7 +329,7 @@ impl TableDelegate for ResultsTable {
     }
 }
 
-/// Like Explorer: "2026-12-11 오후 11:41".
+/// Like Explorer: "2026-12-11 오후 11:41", "2026-12-11 11:41 PM".
 pub(crate) fn format_time(secs: i64) -> String {
     if secs == 0 {
         return String::new();
@@ -272,11 +340,9 @@ pub(crate) fn format_time(secs: i64) -> String {
     let t = utc.with_timezone(&Local);
     let (pm, hour) = t.hour12();
     format!(
-        "{} {} {}:{:02}",
+        "{} {}",
         t.format("%Y-%m-%d"),
-        if pm { "오후" } else { "오전" },
-        hour,
-        t.minute()
+        i18n::clock(pm, hour, t.hour(), t.minute())
     )
 }
 
@@ -307,14 +373,14 @@ pub(crate) fn format_size(bytes: u64) -> String {
     format!("{value:.*} {}", digits as usize, UNITS[unit])
 }
 
-/// Like Explorer: "파일 폴더", "TXT 파일", "파일".
+/// Like Explorer: "File folder", "TXT File", "File".
 pub(crate) fn kind_label(is_dir: bool, ext: &str) -> String {
     if is_dir {
-        "파일 폴더".into()
+        t().folder.into()
     } else if ext.is_empty() {
-        "파일".into()
+        t().file.into()
     } else {
-        format!("{} 파일", ext.to_uppercase())
+        i18n::ext_file(ext)
     }
 }
 

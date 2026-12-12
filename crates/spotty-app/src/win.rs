@@ -301,7 +301,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyMenu, GetCursorPos, InsertMenuW, MF_BYPOSITION, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
     WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
 };
-use windows::core::{Interface, PCSTR, PCWSTR, w};
+use windows::core::{Interface, PCSTR, PCWSTR};
 
 thread_local! {
     /// The menu being shown, for drawing its submenus ("Open with", "Send to").
@@ -386,7 +386,8 @@ unsafe fn run_menu(hwnd: HWND, menu: &IContextMenu, paths: &[std::path::PathBuf]
             return;
         }
         // Like Explorer's search results: open the folder with the item selected.
-        let _ = InsertMenuW(hmenu, 0, MF_BYPOSITION | MF_STRING, OPEN_LOCATION as usize, w!("파일 위치 열기(&I)"));
+        let label = HSTRING::from(crate::i18n::t().open_location);
+        let _ = InsertMenuW(hmenu, 0, MF_BYPOSITION | MF_STRING, OPEN_LOCATION as usize, PCWSTR(label.as_ptr()));
         let _ = InsertMenuW(hmenu, 1, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);

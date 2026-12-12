@@ -4,6 +4,7 @@
 //! a search box where the address bar would be, a toolbar, a details table,
 //! an optional details pane on the right and a status bar.
 
+mod i18n;
 mod palette;
 mod search_tab;
 mod table;
@@ -26,6 +27,7 @@ use gpui_component::theme::ThemeMode;
 use gpui_component::{ActiveTheme, Icon, IconName, Root, Sizable, StyledExt, h_flex, v_flex};
 use spotty_index::{Index, ScanProgress, default_roots, scan_in_background};
 
+use crate::i18n::{Lang, t};
 use crate::palette::Palette;
 use crate::search_tab::{SearchTab, TabSeed};
 use crate::table::{format_size, format_time, kind_label};
@@ -570,6 +572,16 @@ impl Spotty {
         let _ = cx;
     }
 
+    /// Puts the current language's words where they were set once (the
+    /// search boxes' placeholders); everything else is redrawn.
+    fn relabel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            let input = tab.read(cx).input.clone();
+            input.update(cx, |i, cx| i.set_placeholder(t().search, window, cx));
+        }
+        cx.notify();
+    }
+
     fn clear_results(&mut self, cx: &mut Context<Self>) {
         for tab in &self.tabs {
             tab.update(cx, |t, cx| t.clear(cx));
@@ -807,10 +819,10 @@ impl Spotty {
             } else {
                 IconName::Sun
             })
-            .label(if is_dark { "다크" } else { "라이트" })
+            .label(if is_dark { t().dark } else { t().light })
             .dropdown_menu(move |menu, _, _| {
                 menu.item(
-                    PopupMenuItem::new("라이트")
+                    PopupMenuItem::new(t().light)
                         .icon(IconName::Sun)
                         .checked(!is_dark)
                         .on_click(|_, window, cx| {
@@ -818,7 +830,7 @@ impl Spotty {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("다크")
+                    PopupMenuItem::new(t().dark)
                         .icon(IconName::Moon)
                         .checked(is_dark)
                         .on_click(|_, window, cx| {
@@ -827,10 +839,26 @@ impl Spotty {
                 )
                 .separator()
                 .item(
-                    PopupMenuItem::new("시스템 설정 따르기")
+                    PopupMenuItem::new(t().follow_system)
                         .icon(IconName::Settings)
                         .on_click(|_, window, cx| palette::follow_system(Some(window), cx)),
                 )
+            });
+
+        let current = i18n::lang();
+        let language_button = Button::new("language")
+            .ghost()
+            .small()
+            .label(format!("🌐 {}", current.native_name()))
+            .tooltip(t().language)
+            .dropdown_menu(move |menu, _, _| {
+                Lang::ALL.iter().fold(menu, |menu, &lang| {
+                    menu.item(
+                        PopupMenuItem::new(lang.native_name())
+                            .checked(lang == current)
+                            .on_click(move |_, _, cx| switch_language(lang, cx)),
+                    )
+                })
             });
 
         h_flex()
@@ -840,6 +868,7 @@ impl Spotty {
             .border_b_1()
             .border_color(theme.border)
             .child(theme_button)
+            .child(language_button)
             .child(div().flex_1())
             .child(
                 Button::new("toggle-details")
@@ -847,7 +876,7 @@ impl Spotty {
                     .small()
                     .toggled(self.show_details)
                     .icon(IconName::PanelRight)
-                    .label("세부 정보")
+                    .label(t().details)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_details = !this.show_details;
                         cx.notify();
@@ -923,14 +952,14 @@ impl Spotty {
                     .gap_1()
                     .text_lg()
                     .font_semibold()
-                    .child("킁킁, 파일 냄새 맡는 중")
+                    .child(t().sniffing)
                     .children(dots),
             )
             .child(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{}개 찾음", group(found))),
+                    .child(i18n::found(found)),
             )
     }
 
@@ -940,7 +969,7 @@ impl Spotty {
             .px_4()
             .py_2()
             .justify_between()
-            .child(div().text_sm().font_semibold().child("세부 정보"))
+            .child(div().text_sm().font_semibold().child(t().details))
             .child(
                 div()
                     .id("close-details")
@@ -993,14 +1022,14 @@ impl Spotty {
                         div()
                             .text_base()
                             .font_semibold()
-                            .child(format!("{}개 항목 선택함", group(count))),
+                            .child(i18n::selected(count)),
                     )
                     .when(files > 0, |d| {
                         d.child(
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(format!("파일 {}개 · {}", group(files), format_size(bytes))),
+                                .child(i18n::files_total(files, &format_size(bytes))),
                         )
                     }),
             );
@@ -1022,13 +1051,13 @@ impl Spotty {
                             d.mt(px(bob))
                         },
                     ))
-                    .child(div().text_sm().font_semibold().child("무엇을 찾아볼까요?"))
+                    .child(div().text_sm().font_semibold().child(t().what_to_find))
                     .child(
                         div()
                             .text_xs()
                             .text_center()
                             .text_color(theme.muted_foreground)
-                            .child("세부 정보를 보려면 항목을 선택하세요."),
+                            .child(t().select_for_details),
                     ),
             );
         };
@@ -1036,12 +1065,12 @@ impl Spotty {
         let idx = self.index.read().unwrap();
         let is_dir = idx.is_dir(id);
         let path = idx.path(id);
-        let mut rows = vec![("유형", kind_label(is_dir, idx.extension(id)))];
+        let mut rows = vec![(t().kind, kind_label(is_dir, idx.extension(id)))];
         if !is_dir {
-            rows.push(("크기", format_size(idx.size(id))));
+            rows.push((t().size, format_size(idx.size(id))));
         }
-        rows.push(("파일 위치", idx.parent_path(id).display().to_string()));
-        rows.push(("수정한 날짜", format_time(idx.modified(id))));
+        rows.push((t().location, idx.parent_path(id).display().to_string()));
+        rows.push((t().modified, format_time(idx.modified(id))));
         let name = idx.name(id).to_string();
         let icon = entry_icon(&path, is_dir, idx.extension(id), true);
         drop(idx);
@@ -1079,7 +1108,7 @@ impl Spotty {
                         Button::new("properties")
                             .small()
                             .icon(IconName::Settings)
-                            .label("속성")
+                            .label(t().properties)
                             // Shell calls pump messages; outside the update, or a
                             // timer re-entering gpui finds the app borrowed.
                             .on_click(move |_, _, cx| {
@@ -1110,18 +1139,18 @@ impl Render for Spotty {
 
         let mut status = Vec::new();
         if scanning {
-            status.push(format!("색인 중… {}", group(indexed)));
+            status.push(i18n::indexing(indexed));
         } else {
-            status.push(format!("{}개 항목", group(results)));
+            status.push(i18n::items(results));
             if selected > 0 {
-                status.push(format!("{}개 항목 선택함", group(selected)));
+                status.push(i18n::selected(selected));
             }
             let live = if self.progress.live.load(Ordering::Relaxed) {
-                " · 실시간 반영 중"
+                t().live_on
             } else {
-                " · 실시간 반영 꺼짐"
+                t().live_off
             };
-            status.push(format!("전체 {}개{live}", group(indexed)));
+            status.push(format!("{} · {live}", i18n::total(indexed)));
         }
 
         let body = if scanning {
@@ -1223,11 +1252,27 @@ impl Render for Spotty {
                                         this.relaunch_elevated(cx)
                                     }
                                 }))
-                                .child(if elevated { "다시 색인" } else { "관리자 권한으로 다시 실행" }),
+                                .child(if elevated { t().rescan } else { t().restart_admin }),
                         )
                     }),
             )
     }
+}
+
+/// Changes the UI language in every window, and keeps it for next time.
+fn switch_language(lang: Lang, cx: &mut App) {
+    i18n::set(lang);
+    // Deferred: the menu that asked runs inside one of these windows.
+    cx.defer(|cx| {
+        let windows = cx.global::<Windows>().0.clone();
+        for (handle, view) in windows {
+            let Some(view) = view.upgrade() else { continue };
+            handle
+                .update(cx, |_, window, cx| view.update(cx, |v, cx| v.relabel(window, cx)))
+                .ok();
+        }
+        cx.refresh_windows();
+    });
 }
 
 /// Opens a file with its default app, or shows it in Explorer/Finder.
@@ -1320,6 +1365,7 @@ pub(crate) fn group(n: impl ToString) -> String {
 
 fn main() {
     log_panics();
+    i18n::init();
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     #[cfg(windows)]
     log(&format!("start pid {} admin {} args {raw:?}", std::process::id(), win::is_admin()));
@@ -1467,7 +1513,7 @@ fn log_panics() {
 }
 
 /// `%LOCALAPPDATA%\Spotty` (Windows), `~/Library/Application Support/Spotty` (macOS).
-fn dirs_local() -> Option<PathBuf> {
+pub(crate) fn dirs_local() -> Option<PathBuf> {
     #[cfg(windows)]
     return std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Spotty"));
     #[cfg(target_os = "macos")]

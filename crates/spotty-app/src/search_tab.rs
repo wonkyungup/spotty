@@ -34,7 +34,7 @@ pub struct SearchTab {
 
 impl SearchTab {
     pub fn new(index: Arc<RwLock<Index>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("검색"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t().search));
         let table = cx.new(|cx| {
             TableState::new(ResultsTable::new(index.clone()), window, cx)
                 .col_movable(false)
@@ -104,11 +104,11 @@ impl SearchTab {
         }
     }
 
-    /// Tab title: the query, or "모든 파일" when empty.
+    /// Tab title: the query, or "All files" when empty.
     pub fn title(&self) -> SharedString {
         let q = self.query.trim();
         if q.is_empty() {
-            "모든 파일".into()
+            crate::i18n::t().all_files.into()
         } else {
             q.to_string().into()
         }

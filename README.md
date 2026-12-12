@@ -47,6 +47,14 @@ Spotty keeps the **name of every file and folder on the drive** in memory and na
 ### Theme
 - Switch between dark and light with one click.
 
+### Language
+- Korean, English, Japanese and Simplified Chinese. Spotty starts in the system's language (English if it speaks none of these).
+- Pick another from the 🌐 button in the toolbar; every window switches at once, and the choice is kept for the next launch.
+
+### The dog
+- While the drive is being indexed, the Spotty dog walks across the screen leaving paw prints.
+- When a search finds nothing, the dog sniffs around, puzzled.
+
 ## Keyboard shortcuts
 
 | Keys | Action |
@@ -74,6 +82,7 @@ Everything lives in `%LOCALAPPDATA%\Spotty`.
 
 | Path | Contents |
 |---|---|
+| `language.txt` | The language you picked from the toolbar. Delete it to follow the system language again. |
 | `index-C.bin` | The saved index for drive C: (about 110 MB). Safe to delete; it is rebuilt on the next launch. |
 | `Logs\spotty.log` | How each run started and ended (last 200 lines). |
 | `Logs\crash.log` | Written if Spotty crashes. Please attach it when reporting a problem. |
@@ -105,7 +114,6 @@ To index only certain folders, pass them as arguments: `spotty.exe D:\Projects`
 
 ## Roadmap
 
-- English and other languages (picked from the system language); the UI is Korean for now
 - macOS support (FSEvents)
 - Release builds and code signing
 - Running in the background
