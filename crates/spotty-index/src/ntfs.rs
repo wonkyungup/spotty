@@ -314,7 +314,9 @@ pub(crate) fn scan_volume(
         }
     }
 
+    crate::log(&format!("index: {} MFT read ({} records)", drive, record_count));
     // Record number -> entry id, then push entries with parents resolved.
+    let pushing = std::time::Instant::now();
     let mut idx = crate::write_index(index);
     let base = idx.entries.len() as EntryId;
     let mut ids = vec![NO_PARENT; records.len()];
@@ -345,6 +347,7 @@ pub(crate) fn scan_volume(
     idx.volumes.push(Volume { letter, root: root_id, record_ids: ids, journal: (journal_id, next_usn) });
     let slot = idx.volumes.len() - 1;
     drop(idx);
+    crate::log(&format!("index: {drive} entries added, write lock held {:?}", pushing.elapsed()));
 
     if journal.is_some() {
         spawn_watcher(volume, slot, index, progress)?;
@@ -387,6 +390,7 @@ pub(crate) fn load_cached(
     progress: &Arc<ScanProgress>,
 ) -> Option<Vec<PathBuf>> {
     let path = cache::cache_path()?;
+    let t = std::time::Instant::now();
     let mut loaded = match cache::load(&path) {
         Ok(loaded) => loaded,
         Err(err) => {
@@ -416,6 +420,7 @@ pub(crate) fn load_cached(
             }
         }
     }
+    crate::log(&format!("index: saved copy read in {:?}, {} drives fresh", t.elapsed(), watch.len()));
     if watch.is_empty() {
         return None;
     }
@@ -438,10 +443,12 @@ static SAVING: Mutex<()> = Mutex::new(());
 pub(crate) fn save_cache(index: &RwLock<Index>) {
     let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
     let Some(path) = cache::cache_path() else { return };
+    let t = std::time::Instant::now();
     let idx = index.read().unwrap();
     if let Err(err) = cache::save(&idx, &path) {
-        eprintln!("could not save the index: {err}");
+        crate::log(&format!("index: could not save: {err}"));
     }
+    crate::log(&format!("index: saved in {:?} (read lock held)", t.elapsed()));
 }
 
 // ---- Live changes: the USN change journal ---------------------------------

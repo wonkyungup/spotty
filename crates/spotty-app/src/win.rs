@@ -80,8 +80,27 @@ pub fn task_registered() -> bool {
     if !out.status.success() {
         return false;
     }
-    let xml = String::from_utf8_lossy(&out.stdout).to_lowercase();
+    let xml = console_text(&out.stdout).to_lowercase();
     xml.contains(&xml_escape(&exe.to_string_lossy()).to_lowercase())
+}
+
+/// What a console program printed: UTF-8, or else the console code page
+/// (CP949 on Korean Windows), so a path like "dog발" reads back the same.
+fn console_text(bytes: &[u8]) -> String {
+    use windows::Win32::Globalization::{CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    unsafe {
+        let flags = MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0);
+        let n = MultiByteToWideChar(CP_OEMCP, flags, bytes, None);
+        if n <= 0 {
+            return String::from_utf8_lossy(bytes).into_owned();
+        }
+        let mut wide = vec![0u16; n as usize];
+        MultiByteToWideChar(CP_OEMCP, flags, bytes, Some(&mut wide));
+        String::from_utf16_lossy(&wide)
+    }
 }
 
 /// Starts the elevated copy through the task. True if it started.

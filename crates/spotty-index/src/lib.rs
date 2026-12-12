@@ -21,6 +21,19 @@ mod ranks;
 
 use ranks::Ranks;
 
+static LOGGER: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Where the index reports what it is doing (the app's log file).
+pub fn set_logger(f: fn(&str)) {
+    let _ = LOGGER.set(f);
+}
+
+pub(crate) fn log(msg: &str) {
+    if let Some(f) = LOGGER.get() {
+        f(msg);
+    }
+}
+
 /// Index of an entry in [`Index`].
 pub type EntryId = u32;
 
@@ -249,13 +262,13 @@ pub struct ScanProgress {
     pub epoch: AtomicU64,
 }
 
-/// The roots to scan when none are given: every local drive on Windows
-/// (fixed disks and USB drives, not network or optical drives), the whole
-/// disk elsewhere.
+/// The roots to scan when none are given: the system drive on Windows
+/// (the user adds others, see [`local_drives`]), the whole disk elsewhere.
 pub fn default_roots() -> (Vec<PathBuf>, Vec<PathBuf>) {
     #[cfg(windows)]
     {
-        (local_drives(), Vec::new())
+        let system = local_drives().into_iter().find(|d| d.system).map(|d| d.root);
+        (vec![system.unwrap_or_else(|| PathBuf::from("C:\\"))], Vec::new())
     }
     #[cfg(not(windows))]
     if cfg!(target_os = "macos") {
@@ -364,11 +377,24 @@ fn start_scan(
         .expect("failed to start scan thread");
 }
 
-/// `C:\`, `D:\`, ...: the drives that hold files on this machine, the
-/// system drive first.
+/// A drive that can be indexed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drive {
+    /// `C:\`
+    pub root: PathBuf,
+    pub letter: char,
+    /// The volume's name, "" if it has none.
+    pub label: String,
+    pub removable: bool,
+    /// Where Windows is.
+    pub system: bool,
+}
+
+/// The drives that hold files on this machine (fixed disks and USB drives,
+/// not network or optical drives), the system drive first.
 #[cfg(windows)]
-fn local_drives() -> Vec<PathBuf> {
-    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+pub fn local_drives() -> Vec<Drive> {
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
     use windows::core::HSTRING;
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
@@ -378,20 +404,54 @@ fn local_drives() -> Vec<PathBuf> {
         .unwrap_or('C')
         .to_ascii_uppercase();
     let mask = unsafe { GetLogicalDrives() };
-    let mut drives: Vec<char> = (0..26u8)
+    let mut drives: Vec<Drive> = (0..26u8)
         .filter(|i| mask & (1 << i) != 0)
         .map(|i| (b'A' + i) as char)
-        .filter(|&l| {
-            let kind = unsafe { GetDriveTypeW(&HSTRING::from(format!("{l}:\\"))) };
+        .filter_map(|letter| {
+            let root = format!("{letter}:\\");
+            let kind = unsafe { GetDriveTypeW(&HSTRING::from(&root)) };
             // An empty card reader still reports removable: skip drives with no files.
-            (kind == DRIVE_FIXED || kind == DRIVE_REMOVABLE) && Path::new(&format!("{l}:\\")).exists()
+            if !(kind == DRIVE_FIXED || kind == DRIVE_REMOVABLE) || !Path::new(&root).exists() {
+                return None;
+            }
+            let mut name = [0u16; 261];
+            let ok = unsafe {
+                GetVolumeInformationW(&HSTRING::from(&root), Some(&mut name), None, None, None, None)
+            };
+            let label = if ok.is_ok() {
+                let n = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+                String::from_utf16_lossy(&name[..n])
+            } else {
+                String::new()
+            };
+            Some(Drive {
+                root: PathBuf::from(root),
+                letter,
+                label,
+                removable: kind == DRIVE_REMOVABLE,
+                system: letter == system,
+            })
         })
         .collect();
-    drives.sort_by_key(|&l| (l != system, l));
-    if drives.is_empty() {
-        drives.push(system);
-    }
-    drives.into_iter().map(|l| PathBuf::from(format!("{l}:\\"))).collect()
+    drives.sort_by_key(|d| (!d.system, d.letter));
+    drives
+}
+
+/// Starts over with other roots (drives added or removed), using the saved
+/// index for those it holds. Ids from before are invalid afterwards.
+pub fn restart(
+    roots: Vec<PathBuf>,
+    excluded: Vec<PathBuf>,
+    index: Arc<RwLock<Index>>,
+    progress: Arc<ScanProgress>,
+) {
+    *write_index(&index) = Index::default();
+    progress.entries.store(0, Ordering::Relaxed);
+    progress.used_mft.store(false, Ordering::Relaxed);
+    progress.live.store(false, Ordering::Relaxed);
+    progress.done.store(false, Ordering::SeqCst);
+    progress.epoch.fetch_add(1, Ordering::SeqCst);
+    start_scan(roots, excluded, index, progress, true);
 }
 
 /// `C:\` and the like.
@@ -417,8 +477,11 @@ pub(crate) fn write_index(index: &RwLock<Index>) -> RwLockWriteGuard<'_, Index> 
 
 /// Recomputes the sort orders (reading only) and swaps them in.
 pub(crate) fn rebuild_ranks(index: &RwLock<Index>) {
+    let t = std::time::Instant::now();
     let ranks = Ranks::build(&index.read().unwrap());
+    let built = t.elapsed();
     write_index(index).ranks = ranks;
+    log(&format!("index: ranks rebuilt in {built:?}, swapped in after {:?}", t.elapsed()));
 }
 
 const BATCH: usize = 20_000;

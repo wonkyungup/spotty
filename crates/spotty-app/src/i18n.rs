@@ -143,6 +143,9 @@ pub struct Text {
     pub hotkey_turn_off: &'static str,
     pub save: &'static str,
     pub cancel: &'static str,
+    pub drives: &'static str,
+    pub local_disk: &'static str,
+    pub usb_drive: &'static str,
 }
 
 const KO: Text = Text {
@@ -186,6 +189,9 @@ const KO: Text = Text {
     hotkey_turn_off: "끄기",
     save: "저장",
     cancel: "취소",
+    drives: "드라이브",
+    local_disk: "로컬 디스크",
+    usb_drive: "USB 드라이브",
 };
 
 const EN: Text = Text {
@@ -229,6 +235,9 @@ const EN: Text = Text {
     hotkey_turn_off: "Turn off",
     save: "Save",
     cancel: "Cancel",
+    drives: "Drives",
+    local_disk: "Local Disk",
+    usb_drive: "USB Drive",
 };
 
 const JA: Text = Text {
@@ -272,6 +281,9 @@ const JA: Text = Text {
     hotkey_turn_off: "オフにする",
     save: "保存",
     cancel: "キャンセル",
+    drives: "ドライブ",
+    local_disk: "ローカル ディスク",
+    usb_drive: "USB ドライブ",
 };
 
 const ZH: Text = Text {
@@ -315,6 +327,9 @@ const ZH: Text = Text {
     hotkey_turn_off: "关闭",
     save: "保存",
     cancel: "取消",
+    drives: "驱动器",
+    local_disk: "本地磁盘",
+    usb_drive: "U 盘",
 };
 
 /// The current language's strings.

@@ -24,11 +24,17 @@ pub struct SearchTab {
     pub table: Entity<TableState<ResultsTable>>,
     index: Arc<RwLock<Index>>,
     pub query: String,
-    /// The sort the current results were produced with.
-    applied_sort: Option<(SortKey, bool)>,
+    /// The sort of the latest search, from when it was started: a header
+    /// click is noticed by comparing with it. (Compared with the sort of
+    /// finished results instead, every redraw during a slow search started
+    /// it over, so it never finished.)
+    requested_sort: Option<(SortKey, bool)>,
     /// The index changed since this tab last searched.
     pub stale: bool,
     search_task: Option<Task<()>>,
+    /// A search is running; live refreshes wait for it instead of
+    /// replacing it (on a slow machine they would never finish).
+    searching: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -62,7 +68,7 @@ impl SearchTab {
             // A column header click changes the delegate's sort: search again
             // in the background rather than sorting a million rows here.
             cx.observe(&table, |this, table, cx| {
-                if table.read(cx).delegate().sort != this.applied_sort {
+                if table.read(cx).delegate().sort != this.requested_sort {
                     this.run_search(false, cx);
                 }
                 cx.notify();
@@ -74,9 +80,10 @@ impl SearchTab {
             table,
             index,
             query: String::new(),
-            applied_sort: None,
+            requested_sort: None,
             stale: true,
             search_task: None,
+            searching: false,
             _subscriptions: subscriptions,
         }
     }
@@ -130,11 +137,20 @@ impl SearchTab {
 
     /// Searches in the background. `fresh`: the query changed, so jump to the
     /// top; otherwise keep the selected entry selected.
+    /// For live updates: searches again unless a search is still running.
+    pub fn refresh_live(&mut self, cx: &mut Context<Self>) {
+        if !self.searching {
+            self.run_search(false, cx);
+        }
+    }
+
     pub fn run_search(&mut self, fresh: bool, cx: &mut Context<Self>) {
         self.stale = false;
+        self.searching = true;
         let query = self.query.clone();
         let index = self.index.clone();
         let sort = self.sort(cx);
+        self.requested_sort = sort;
         let search = cx.background_spawn(async move {
             let idx = index.read().unwrap();
             let mut hits = idx.search(&query);
@@ -147,7 +163,7 @@ impl SearchTab {
         self.search_task = Some(cx.spawn(async move |this, cx| {
             let hits = search.await;
             this.update(cx, |this, cx| {
-                this.applied_sort = sort;
+                this.searching = false;
                 this.set_results(hits, fresh, cx);
             })
             .ok();
@@ -199,6 +215,7 @@ impl SearchTab {
     /// Drops results and selection (the index is being rebuilt).
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.search_task = None;
+        self.searching = false;
         self.stale = true;
         self.table.update(cx, |t, cx| {
             let d = t.delegate_mut();
