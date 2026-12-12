@@ -5665,6 +5665,7 @@ name = "spotty-app"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "embed-resource",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
