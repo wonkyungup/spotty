@@ -520,6 +520,18 @@ pub fn hwnd(window: &gpui::Window) -> Option<HWND> {
     }
 }
 
+/// Un-minimizes a window (activating alone leaves it on the taskbar).
+pub fn restore(window: &gpui::Window) {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, ShowWindow};
+    if let Some(h) = hwnd(window) {
+        unsafe {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+        }
+    }
+}
+
 /// Hands the window to Windows' own move loop, as if its title bar had been
 /// grabbed: it follows the pointer until the left button is released.
 pub fn begin_os_move(hwnd: HWND) {

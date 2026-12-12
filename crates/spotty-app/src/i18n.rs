@@ -61,9 +61,7 @@ pub fn lang() -> Lang {
 /// Picks the starting language: the one saved last time, else the system's,
 /// else English.
 pub fn init() {
-    let saved = settings_file()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| Lang::from_locale(s.trim()));
+    let saved = crate::settings::get().lang.and_then(|s| Lang::from_locale(&s));
     let lang = saved
         .or_else(|| system_locale().and_then(|l| Lang::from_locale(&l)))
         .unwrap_or(Lang::En);
@@ -73,12 +71,7 @@ pub fn init() {
 /// Switches language and remembers the choice for the next launch.
 pub fn set(lang: Lang) {
     store(lang);
-    if let Some(path) = settings_file() {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(path, lang.code());
-    }
+    crate::settings::update(|s| s.lang = Some(lang.code().to_string()));
 }
 
 fn store(lang: Lang) {
@@ -86,10 +79,6 @@ fn store(lang: Lang) {
     LANG.store(ix as u8, Ordering::Relaxed);
     // gpui-component's own words (input context menu and the like).
     gpui_component::set_locale(lang.code());
-}
-
-fn settings_file() -> Option<std::path::PathBuf> {
-    crate::dirs_local().map(|d| d.join("language.txt"))
 }
 
 fn system_locale() -> Option<String> {
@@ -140,10 +129,24 @@ pub struct Text {
     pub nothing_found: &'static str,
     pub nothing_found_hint: &'static str,
     pub language: &'static str,
+    pub tray_open: &'static str,
+    pub tray_keep_running: &'static str,
+    pub tray_autostart: &'static str,
+    pub tray_quit: &'static str,
+    pub tray_hotkey: &'static str,
+    pub hotkey_title: &'static str,
+    pub hotkey_desc: &'static str,
+    pub hotkey_press: &'static str,
+    pub hotkey_off: &'static str,
+    pub hotkey_taken: &'static str,
+    pub hotkey_need_mod: &'static str,
+    pub hotkey_turn_off: &'static str,
+    pub save: &'static str,
+    pub cancel: &'static str,
 }
 
 const KO: Text = Text {
-    search: "검색",
+    search: "검색  (예: 보고서 ext:pdf -임시 path:문서)",
     all_files: "모든 파일",
     light: "라이트",
     dark: "다크",
@@ -169,10 +172,24 @@ const KO: Text = Text {
     nothing_found: "킁킁… 아무 냄새도 안 나요",
     nothing_found_hint: "다른 이름이나 더 짧은 단어로 찾아보세요.",
     language: "언어",
+    tray_open: "열기",
+    tray_keep_running: "창을 닫아도 계속 실행",
+    tray_autostart: "Windows 시작 시 실행",
+    tray_quit: "종료",
+    tray_hotkey: "단축키 설정…",
+    hotkey_title: "전역 단축키",
+    hotkey_desc: "어디서든 이 키를 누르면 Spotty가 앞으로 나와요.",
+    hotkey_press: "원하는 키 조합을 누르세요.",
+    hotkey_off: "없음",
+    hotkey_taken: "다른 프로그램이 이미 쓰고 있어요. 다른 조합을 골라 주세요.",
+    hotkey_need_mod: "Ctrl, Alt, Win 중 하나와 함께 눌러 주세요.",
+    hotkey_turn_off: "끄기",
+    save: "저장",
+    cancel: "취소",
 };
 
 const EN: Text = Text {
-    search: "Search",
+    search: "Search  (e.g. report ext:pdf -temp path:documents)",
     all_files: "All files",
     light: "Light",
     dark: "Dark",
@@ -198,10 +215,24 @@ const EN: Text = Text {
     nothing_found: "Sniff… no scent of that",
     nothing_found_hint: "Try another name or a shorter word.",
     language: "Language",
+    tray_open: "Open Spotty",
+    tray_keep_running: "Keep running when closed",
+    tray_autostart: "Start with Windows",
+    tray_quit: "Quit",
+    tray_hotkey: "Hotkey…",
+    hotkey_title: "Global hotkey",
+    hotkey_desc: "Press it anywhere to bring Spotty to the front.",
+    hotkey_press: "Press the keys you want to use.",
+    hotkey_off: "None",
+    hotkey_taken: "Another program already uses it. Please pick another combination.",
+    hotkey_need_mod: "Hold Ctrl, Alt or Win with it.",
+    hotkey_turn_off: "Turn off",
+    save: "Save",
+    cancel: "Cancel",
 };
 
 const JA: Text = Text {
-    search: "検索",
+    search: "検索  (例: 報告書 ext:pdf -temp path:documents)",
     all_files: "すべてのファイル",
     light: "ライト",
     dark: "ダーク",
@@ -227,10 +258,24 @@ const JA: Text = Text {
     nothing_found: "クンクン… においが見つかりません",
     nothing_found_hint: "別の名前や短い言葉で探してみてください。",
     language: "言語",
+    tray_open: "開く",
+    tray_keep_running: "閉じても実行を続ける",
+    tray_autostart: "Windows の起動時に実行",
+    tray_quit: "終了",
+    tray_hotkey: "ショートカット設定…",
+    hotkey_title: "グローバル ショートカット",
+    hotkey_desc: "どこで押しても Spotty が前面に表示されます。",
+    hotkey_press: "使いたいキーの組み合わせを押してください。",
+    hotkey_off: "なし",
+    hotkey_taken: "他のプログラムが使用中です。別の組み合わせを選んでください。",
+    hotkey_need_mod: "Ctrl、Alt、Win のいずれかと一緒に押してください。",
+    hotkey_turn_off: "オフにする",
+    save: "保存",
+    cancel: "キャンセル",
 };
 
 const ZH: Text = Text {
-    search: "搜索",
+    search: "搜索  (例如：报告 ext:pdf -temp path:documents)",
     all_files: "所有文件",
     light: "浅色",
     dark: "深色",
@@ -256,6 +301,20 @@ const ZH: Text = Text {
     nothing_found: "嗅嗅……什么气味都没有",
     nothing_found_hint: "试试别的名称或更短的词。",
     language: "语言",
+    tray_open: "打开",
+    tray_keep_running: "关闭窗口后继续运行",
+    tray_autostart: "开机时启动",
+    tray_quit: "退出",
+    tray_hotkey: "快捷键设置…",
+    hotkey_title: "全局快捷键",
+    hotkey_desc: "在任何地方按下即可将 Spotty 调到前台。",
+    hotkey_press: "请按下想要使用的组合键。",
+    hotkey_off: "无",
+    hotkey_taken: "已被其他程序占用，请换一个组合。",
+    hotkey_need_mod: "请同时按住 Ctrl、Alt 或 Win。",
+    hotkey_turn_off: "关闭",
+    save: "保存",
+    cancel: "取消",
 };
 
 /// The current language's strings.

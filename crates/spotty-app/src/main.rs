@@ -4,9 +4,15 @@
 //! a search box where the address bar would be, a toolbar, a details table,
 //! an optional details pane on the right and a status bar.
 
+mod hotkey;
+#[cfg(windows)]
+mod hotkey_dialog;
 mod i18n;
 mod palette;
 mod search_tab;
+mod settings;
+#[cfg(windows)]
+mod tray;
 mod table;
 #[cfg(windows)]
 mod win;
@@ -30,6 +36,7 @@ use spotty_index::{Index, ScanProgress, default_roots, scan_in_background};
 use crate::i18n::{Lang, t};
 use crate::palette::Palette;
 use crate::search_tab::{SearchTab, TabSeed};
+use crate::settings::{Placement, SavedTab, Theme};
 use crate::table::{format_size, format_time, kind_label};
 
 /// How often searches re-run while files change on disk.
@@ -110,16 +117,22 @@ impl Spotty {
 
         // Redraw the loading screen while the scan runs; afterwards, search
         // again whenever the change journal reports new changes.
-        let poll_task = cx.spawn(async move |this, cx| {
+        let poll_task = cx.spawn_in(window, async move |this, cx| {
             // The scan whose results the tabs show; none yet.
             let mut shown_epoch = u64::MAX;
             let mut seen_generation = 0;
             let mut last_refresh = Instant::now();
+            let mut tick = 0u32;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
                     .await;
-                let ok = this.update(cx, |this, cx| {
+                tick = tick.wrapping_add(1);
+                let ok = this.update_in(cx, |this, window, cx| {
+                    // Once a second, remember the window the user is in.
+                    if tick % 4 == 0 && window.is_window_active() {
+                        this.remember(window, cx);
+                    }
                     // Epoch first: if it is new and the scan is done, that scan is.
                     let epoch = this.progress.epoch.load(Ordering::SeqCst);
                     let done = this.progress.done.load(Ordering::SeqCst);
@@ -283,7 +296,7 @@ impl Spotty {
             let opened = cx.update(|cx| {
                 // Opened anywhere that fits; moved under the pointer below.
                 let bounds = Bounds::centered(None, size, cx);
-                open_spotty_window(shared, vec![seed], Some(bounds), cx)
+                open_spotty_window(shared, vec![seed], Some(WindowBounds::Windowed(bounds)), cx)
             });
             let Ok(handle) = opened.await else { return };
             let handle: AnyWindowHandle = handle.into();
@@ -560,6 +573,8 @@ impl Spotty {
         {
             // SAFETY: single-threaded here, before anything reads it again.
             unsafe { std::env::remove_var("SPOTTY_NO_ELEVATE") };
+            // Out of the way first: the new copy looks for a running one.
+            tray::stop();
             let args = &self.shared.args;
             let started = (args.is_empty() && win::task_registered() && win::run_task())
                 || win::relaunch_as_admin(args);
@@ -570,6 +585,35 @@ impl Spotty {
         }
         #[cfg(not(windows))]
         let _ = cx;
+    }
+
+    /// Saves where this window is and what its tabs hold, for the next run.
+    fn remember(&self, window: &Window, cx: &App) {
+        let (bounds, maximized) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
+        };
+        let tabs: Vec<SavedTab> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                let seed = t.read(cx).seed(cx);
+                SavedTab { query: seed.query, sort: seed.sort }
+            })
+            .collect();
+        let (active, details) = (self.active, self.show_details);
+        settings::update(|s| {
+            s.window = Some(Placement {
+                x: bounds.origin.x.as_f32(),
+                y: bounds.origin.y.as_f32(),
+                width: bounds.size.width.as_f32(),
+                height: bounds.size.height.as_f32(),
+                maximized,
+            });
+            s.tabs = tabs;
+            s.active_tab = active;
+            s.details = details;
+        });
     }
 
     /// Puts the current language's words where they were set once (the
@@ -826,7 +870,8 @@ impl Spotty {
                         .icon(IconName::Sun)
                         .checked(!is_dark)
                         .on_click(|_, window, cx| {
-                            palette::apply(ThemeMode::Light, Some(window), cx)
+                            palette::apply(ThemeMode::Light, Some(window), cx);
+                            settings::update(|s| s.theme = Theme::Light);
                         }),
                 )
                 .item(
@@ -834,14 +879,18 @@ impl Spotty {
                         .icon(IconName::Moon)
                         .checked(is_dark)
                         .on_click(|_, window, cx| {
-                            palette::apply(ThemeMode::Dark, Some(window), cx)
+                            palette::apply(ThemeMode::Dark, Some(window), cx);
+                            settings::update(|s| s.theme = Theme::Dark);
                         }),
                 )
                 .separator()
                 .item(
                     PopupMenuItem::new(t().follow_system)
                         .icon(IconName::Settings)
-                        .on_click(|_, window, cx| palette::follow_system(Some(window), cx)),
+                        .on_click(|_, window, cx| {
+                            palette::follow_system(Some(window), cx);
+                            settings::update(|s| s.theme = Theme::System);
+                        }),
                 )
             });
 
@@ -1366,20 +1415,41 @@ pub(crate) fn group(n: impl ToString) -> String {
 fn main() {
     log_panics();
     i18n::init();
-    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let all: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    // `--background`: start in the notification area, with no window.
     #[cfg(windows)]
-    log(&format!("start pid {} admin {} args {raw:?}", std::process::id(), win::is_admin()));
+    let background_flag = all.iter().any(|a| a == tray::BACKGROUND_FLAG);
+    #[cfg(not(windows))]
+    let background_flag = false;
+    let raw: Vec<std::ffi::OsString> = all
+        .iter()
+        .filter(|a| !a.to_string_lossy().starts_with("--"))
+        .cloned()
+        .collect();
+    #[cfg(windows)]
+    log(&format!("start pid {} admin {} args {all:?}", std::process::id(), win::is_admin()));
+    // Already running in the background: show that copy instead.
+    #[cfg(windows)]
+    if raw.is_empty() && tray::signal_running_instance() {
+        log("already running: asked it to show a window");
+        return;
+    }
     // Reading the MFT needs administrator rights: ask once through UAC.
     // If the user says no, carry on and walk folders instead.
     #[cfg(windows)]
     if std::env::var_os("SPOTTY_NO_ELEVATE").is_none() {
         if !win::is_admin() {
             // Through the scheduled task when it is set up: no UAC prompt.
-            if raw.is_empty() && win::task_registered() && win::run_task() {
-                log("handed over to the scheduled task");
-                return;
+            if raw.is_empty() && win::task_registered() {
+                if background_flag {
+                    tray::leave_hidden_note();
+                }
+                if win::run_task() {
+                    log("handed over to the scheduled task");
+                    return;
+                }
             }
-            if win::relaunch_as_admin(&raw) {
+            if win::relaunch_as_admin(&all) {
                 log("relaunched through UAC");
                 return;
             }
@@ -1393,7 +1463,11 @@ fn main() {
             });
         }
     }
-    // Roots: command-line arguments, or the whole system drive.
+    #[cfg(windows)]
+    let hidden = background_flag || tray::take_hidden_note();
+    #[cfg(not(windows))]
+    let hidden = false;
+    // Roots: command-line arguments, or every local drive.
     let args: Vec<PathBuf> = raw.iter().map(PathBuf::from).collect();
     let (roots, excluded) = if args.is_empty() {
         default_roots()
@@ -1409,34 +1483,151 @@ fn main() {
 
     let index = Arc::new(RwLock::new(Index::default()));
     let progress = scan_in_background(roots.clone(), excluded.clone(), index.clone());
+    // In the background only for the whole machine: a copy started on some
+    // folders goes away with its window.
+    let in_tray = cfg!(windows) && raw.is_empty();
     let shared = Shared { index, progress, roots, excluded, args: raw };
 
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
         .run(move |cx| {
             gpui_component::init(cx);
-            palette::apply(ThemeMode::Dark, None, cx);
+            match settings::get().theme {
+                Theme::Dark => palette::apply(ThemeMode::Dark, None, cx),
+                Theme::Light => palette::apply(ThemeMode::Light, None, cx),
+                Theme::System => palette::follow_system(None, cx),
+            }
             cx.set_global(Windows::default());
-            // Closing the last window quits, whichever window that is.
-            cx.on_window_closed(|cx, id| {
+            // Quitting is decided below, not by gpui (which quits when the
+            // last window closes).
+            cx.set_quit_mode(QuitMode::Explicit);
+            // Closing the last window quits, unless Spotty keeps running in
+            // the notification area.
+            cx.on_window_closed(move |cx, id| {
                 cx.global_mut::<Windows>()
                     .0
                     .retain(|(h, v)| h.window_id() != id && v.upgrade().is_some());
                 if cx.windows().is_empty() {
-                    log("last window closed");
-                    cx.quit();
+                    if in_tray && settings::get().background {
+                        log("last window closed: still running in the background");
+                    } else {
+                        log("last window closed");
+                        quit(cx);
+                    }
                 }
             })
             .detach();
-            let opening = open_spotty_window(shared, Vec::new(), None, cx);
-            cx.spawn(async move |_| match opening.await {
-                Ok(_) => log("window open"),
-                Err(e) => log(&format!("window failed: {e:#}")),
-            })
-            .detach();
+            #[cfg(windows)]
+            if in_tray {
+                let events = tray::start();
+                let shared = shared.clone();
+                cx.spawn(async move |cx| loop {
+                    cx.background_executor().timer(Duration::from_millis(100)).await;
+                    while let Ok(event) = events.try_recv() {
+                        let shared = shared.clone();
+                        cx.update(|cx| match event {
+                            tray::TrayEvent::Show => show_window(shared, cx),
+                            tray::TrayEvent::Hotkey => hotkey_dialog::open(cx),
+                            tray::TrayEvent::Quit => quit(cx),
+                        });
+                    }
+                })
+                .detach();
+            }
+            if hidden && in_tray {
+                log("started in the background");
+            } else {
+                open_main_window(shared, cx);
+            }
             cx.activate(true);
         });
+    #[cfg(windows)]
+    tray::stop();
     log("exit");
+}
+
+fn quit(cx: &mut App) {
+    #[cfg(windows)]
+    tray::stop();
+    cx.quit();
+}
+
+/// Brings the most recent Spotty window to the front, ready to type in,
+/// or opens one as it was last time.
+fn show_window(shared: Shared, cx: &mut App) {
+    let last = cx.global::<Windows>().0.last().cloned();
+    let Some((handle, view)) = last.and_then(|(h, v)| Some((h, v.upgrade()?))) else {
+        open_main_window(shared, cx);
+        return;
+    };
+    handle
+        .update(cx, |_, window, cx| {
+            #[cfg(windows)]
+            win::restore(window);
+            window.activate_window();
+            view.update(cx, |v, cx| {
+                let input = v.active_tab().read(cx).input.clone();
+                input.update(cx, |i, cx| {
+                    i.focus(window, cx);
+                    i.select_all(window, cx);
+                });
+            });
+        })
+        .ok();
+}
+
+/// The first window: the tabs, place and details pane of last time.
+fn open_main_window(shared: Shared, cx: &mut App) {
+    let saved = settings::get();
+    let seeds: Vec<TabSeed> = saved
+        .tabs
+        .iter()
+        .map(|t| TabSeed { query: t.query.clone(), sort: t.sort })
+        .collect();
+    let bounds = saved.window.and_then(|w| restored_bounds(w, cx));
+    let (active, details) = (saved.active_tab, saved.details);
+    let opening = open_spotty_window(shared, seeds, bounds, cx);
+    cx.spawn(async move |cx| match opening.await {
+        Ok(handle) => {
+            log("window open");
+            let handle: AnyWindowHandle = handle.into();
+            handle
+                .update(cx, |_, window, cx| {
+                    let view = cx
+                        .global::<Windows>()
+                        .0
+                        .iter()
+                        .find(|(h, _)| *h == handle)
+                        .and_then(|(_, v)| v.upgrade());
+                    if let Some(view) = view {
+                        view.update(cx, |v, cx| {
+                            v.show_details = details;
+                            if active < v.tabs.len() {
+                                v.activate(active, window, cx);
+                            }
+                        });
+                    }
+                    window.activate_window();
+                })
+                .ok();
+        }
+        Err(e) => log(&format!("window failed: {e:#}")),
+    })
+    .detach();
+}
+
+/// Where the window was last time, if that is still on a screen (a monitor
+/// may have been unplugged since).
+fn restored_bounds(w: Placement, cx: &App) -> Option<WindowBounds> {
+    let bounds = Bounds::new(point(px(w.x), px(w.y)), size(px(w.width.max(480.)), px(w.height.max(320.))));
+    let visible = cx.displays().iter().any(|d| d.bounds().intersects(&bounds));
+    visible.then(|| {
+        if w.maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        }
+    })
 }
 
 /// Opens a Spotty window with the given tabs (or one empty tab), at `bounds`
@@ -1444,13 +1635,15 @@ fn main() {
 fn open_spotty_window(
     shared: Shared,
     seeds: Vec<TabSeed>,
-    bounds: Option<Bounds<Pixels>>,
+    bounds: Option<WindowBounds>,
     cx: &mut App,
 ) -> Task<gpui::Result<WindowHandle<Root>>> {
-    let bounds = bounds.unwrap_or_else(|| Bounds::centered(None, size(px(1280.), px(770.)), cx));
+    let bounds = bounds.unwrap_or_else(|| {
+        WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(770.)), cx))
+    });
     cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(bounds),
             titlebar: Some(TitlebarOptions {
                 title: Some("Spotty".into()),
                 ..Default::default()
@@ -1524,7 +1717,7 @@ pub(crate) fn dirs_local() -> Option<PathBuf> {
 
 /// Appends a line to `Logs\spotty.log`: how each run started and ended, kept
 /// short (the last 200 lines) since there is no console to read it in.
-fn log(msg: &str) {
+pub(crate) fn log(msg: &str) {
     let Some(dir) = dirs_local().map(|d| d.join("Logs")) else { return };
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("spotty.log");

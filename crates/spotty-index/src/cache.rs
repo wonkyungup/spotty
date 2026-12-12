@@ -1,10 +1,12 @@
 //! The index saved to disk, so the next start shows results at once instead
 //! of reading the MFT again (what Everything does with Everything.db).
 //!
-//! Saved with the change journal position it matches. On load, the journal
-//! replays whatever changed while Spotty was closed. If the journal was reset
-//! or has dropped those changes, the cache is ignored and the volume is
-//! scanned again.
+//! One file for every NTFS drive, each saved with the change journal
+//! position it matches. On load, each journal replays whatever changed while
+//! Spotty was closed. A drive whose journal was reset or has dropped those
+//! changes is left out and scanned again; the others are used as saved.
+//! Drives that are not followed through a journal (FAT, exFAT, folders
+//! walked without administrator rights) are not saved.
 //!
 //! Deleted entries are left out when saving and ids renumbered; the sort
 //! orders are saved with them, so nothing has to be rebuilt on load.
@@ -14,28 +16,33 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::ranks::{Ranks, UNRANKED};
-use crate::{Entry, EntryId, Index, NO_PARENT};
+use crate::{Entry, EntryId, Index, NO_PARENT, Volume};
 
 const MAGIC: &[u8; 4] = b"SPTY";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
-/// `%LOCALAPPDATA%\Spotty\index-C.bin` for `C:\`.
-pub(crate) fn cache_path(root: &Path) -> Option<PathBuf> {
+/// `%LOCALAPPDATA%\Spotty\index.bin`.
+pub(crate) fn cache_path() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")?;
-    let letter = root.to_string_lossy().chars().next()?.to_ascii_uppercase();
-    Some(PathBuf::from(base).join("Spotty").join(format!("index-{letter}.bin")))
-}
-
-/// What a cache holds besides the index: the journal it is in step with.
-pub(crate) struct Saved {
-    pub journal_id: u64,
-    pub usn: i64,
+    Some(PathBuf::from(base).join("Spotty").join("index.bin"))
 }
 
 pub(crate) fn save(idx: &Index, path: &Path) -> io::Result<()> {
     let n = idx.entries.len();
-    // Keep live entries whose folders are all live too.
+    // Keep live entries whose folders are all live too, on drives whose
+    // journal is followed.
     let mut keep: Vec<bool> = idx.entries.iter().map(|e| !e.deleted).collect();
+    let saved_roots: Vec<EntryId> = idx
+        .volumes
+        .iter()
+        .filter(|v| v.journal.0 != 0 && !v.record_ids.is_empty())
+        .map(|v| v.root)
+        .collect();
+    for (i, e) in idx.entries.iter().enumerate() {
+        if e.parent == NO_PARENT && !saved_roots.contains(&(i as EntryId)) {
+            keep[i] = false;
+        }
+    }
     loop {
         let mut changed = false;
         for i in 0..n {
@@ -64,8 +71,6 @@ pub(crate) fn save(idx: &Index, path: &Path) -> io::Result<()> {
     let mut w = BufWriter::with_capacity(1 << 20, File::create(&tmp)?);
     w.write_all(MAGIC)?;
     w.write_all(&VERSION.to_le_bytes())?;
-    w.write_all(&idx.journal.0.to_le_bytes())?;
-    w.write_all(&idx.journal.1.to_le_bytes())?;
 
     w.write_all(&next.to_le_bytes())?;
     for (i, e) in idx.entries.iter().enumerate() {
@@ -83,9 +88,21 @@ pub(crate) fn save(idx: &Index, path: &Path) -> io::Result<()> {
         w.write_all(&e.modified.to_le_bytes())?;
     }
 
-    w.write_all(&(idx.record_ids.len() as u32).to_le_bytes())?;
-    for &id in &idx.record_ids {
-        w.write_all(&map(id).to_le_bytes())?;
+    let volumes: Vec<&Volume> = idx
+        .volumes
+        .iter()
+        .filter(|v| saved_roots.contains(&v.root) && keep[v.root as usize])
+        .collect();
+    w.write_all(&(volumes.len() as u32).to_le_bytes())?;
+    for v in volumes {
+        w.write_all(&(v.letter as u32).to_le_bytes())?;
+        w.write_all(&map(v.root).to_le_bytes())?;
+        w.write_all(&v.journal.0.to_le_bytes())?;
+        w.write_all(&v.journal.1.to_le_bytes())?;
+        w.write_all(&(v.record_ids.len() as u32).to_le_bytes())?;
+        for &id in &v.record_ids {
+            w.write_all(&map(id).to_le_bytes())?;
+        }
     }
 
     // Sort orders, renumbered. Entries renamed since the last build stay
@@ -120,18 +137,28 @@ pub(crate) fn save(idx: &Index, path: &Path) -> io::Result<()> {
     w.write_all(&stale.to_le_bytes())?;
     w.write_all(MAGIC)?;
     w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-    fs::rename(&tmp, path)
+    fs::rename(&tmp, path)?;
+    // Version 1 kept one file per drive (index-C.bin): no longer read.
+    if let Ok(dir) = fs::read_dir(path.parent().unwrap()) {
+        for f in dir.flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let b = name.as_bytes();
+            if b.len() == 11 && name.starts_with("index-") && name.ends_with(".bin") && b[6].is_ascii_alphabetic() {
+                let _ = fs::remove_file(f.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reads a cache into a fresh index (ranks included).
-pub(crate) fn load(path: &Path) -> io::Result<(Index, Saved)> {
+pub(crate) fn load(path: &Path) -> io::Result<Index> {
     let mut bytes = Vec::new();
     File::open(path)?.read_to_end(&mut bytes)?;
     let mut r = Reader { b: &bytes, at: 0 };
     if r.take(4)? != MAGIC || r.u32()? != VERSION {
         return Err(bad());
     }
-    let saved = Saved { journal_id: r.u64()?, usn: r.u64()? as i64 };
 
     let count = r.u32()? as usize;
     let mut entries = Vec::with_capacity(count);
@@ -153,7 +180,17 @@ pub(crate) fn load(path: &Path) -> io::Result<(Index, Saved)> {
             deleted: false,
         });
     }
-    let record_ids = r.u32s()?;
+    let mut volumes = Vec::new();
+    for _ in 0..r.u32()? {
+        let letter = char::from_u32(r.u32()?).ok_or_else(bad)?;
+        let root = r.u32()?;
+        if root as usize >= count {
+            return Err(bad());
+        }
+        let journal = (r.u64()?, r.u64()? as i64);
+        let record_ids = r.u32s()?;
+        volumes.push(Volume { letter, root, record_ids, journal });
+    }
 
     let by_name = r.u32s()?;
     let folder = r.u32s()?;
@@ -174,10 +211,9 @@ pub(crate) fn load(path: &Path) -> io::Result<(Index, Saved)> {
         entries,
         deleted: 0,
         ranks: Ranks { name, by_name, folder, exts, stale },
-        record_ids,
-        journal: (saved.journal_id, saved.usn),
+        volumes,
     };
-    Ok((index, saved))
+    Ok(index)
 }
 
 fn bad() -> io::Error {

@@ -12,9 +12,9 @@ use std::fs::File;
 use std::io;
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::IO::DeviceIoControl;
@@ -24,7 +24,7 @@ use windows::Win32::System::Ioctl::{
     USN_REASON_FILE_DELETE,
 };
 
-use crate::{Entry, EntryId, Index, NO_PARENT, ScanProgress, cache};
+use crate::{Entry, EntryId, Index, NO_PARENT, ScanProgress, Volume, cache};
 
 const ROOT_RECORD: u64 = 5;
 /// Records below this are NTFS metadata ($MFT, $LogFile, ...), except the root.
@@ -259,6 +259,7 @@ pub(crate) fn scan_volume(
     let extents = extents.ok_or_else(|| io::Error::other("MFT has no data runs"))?;
 
     // Read every record, extent by extent, in large chunks.
+    let already = index.read().unwrap().live_len();
     let mut records = vec![Record::default(); record_count as usize];
     let mut number: u64 = 0;
     let mut buf = vec![0u8; CHUNK_BYTES as usize];
@@ -278,7 +279,7 @@ pub(crate) fn scan_volume(
                 number += 1;
             }
             done += want as u64;
-            progress.entries.store(number as usize, Ordering::Relaxed);
+            progress.entries.store(already + number as usize, Ordering::Relaxed);
         }
     }
 
@@ -337,60 +338,107 @@ pub(crate) fn scan_volume(
         };
         idx.entries.push(entry);
     }
-    progress.entries.store(idx.entries.len(), Ordering::Relaxed);
-    idx.record_ids = ids;
-    if let Some((journal_id, _, next_usn)) = journal {
-        idx.journal = (journal_id, next_usn);
-    }
+    progress.entries.store(idx.live_len(), Ordering::Relaxed);
+    let letter = drive_letter(root);
+    let (journal_id, next_usn) = journal.map_or((0, 0), |(id, _, next)| (id, next));
+    let root_id = ids[ROOT_RECORD as usize];
+    idx.volumes.push(Volume { letter, root: root_id, record_ids: ids, journal: (journal_id, next_usn) });
+    let slot = idx.volumes.len() - 1;
     drop(idx);
 
-    if let Some((journal_id, _, next_usn)) = journal {
-        spawn_watcher(volume, journal_id, next_usn, index, progress)?;
+    if journal.is_some() {
+        spawn_watcher(volume, slot, index, progress)?;
     }
     Ok(())
+}
+
+/// `C` for `C:\`.
+fn drive_letter(root: &Path) -> char {
+    root.to_string_lossy().chars().next().unwrap_or('?').to_ascii_uppercase()
+}
+
+fn open_volume(letter: char) -> io::Result<File> {
+    File::open(format!(r"\\.\{letter}:"))
 }
 
 fn spawn_watcher(
     volume: File,
-    journal_id: u64,
-    usn: i64,
+    slot: usize,
     index: &Arc<RwLock<Index>>,
     progress: &Arc<ScanProgress>,
 ) -> io::Result<()> {
     let (index, progress) = (index.clone(), progress.clone());
+    progress.live.store(true, Ordering::Relaxed);
     std::thread::Builder::new()
         .name("spotty-usn".into())
-        .spawn(move || watch_journal(volume, journal_id, usn, index, progress))?;
+        .spawn(move || watch_journal(volume, slot, index, progress))?;
     Ok(())
 }
 
-/// Loads the saved index of the volume at `root` if the change journal still
-/// holds every change made since it was saved; those are then replayed by
-/// the journal watcher. Fails (and the caller scans) otherwise.
-pub(crate) fn load_volume(
-    root: &Path,
+/// Loads the saved index and keeps the drives in it whose change journal
+/// still holds every change made since it was saved; the journal watchers
+/// replay those. Returns the roots that still have to be scanned: drives
+/// that are new, or whose saved copy is out of date (those are dropped from
+/// the index). Drives in the saved copy that are not wanted any more (an
+/// unplugged USB drive) are dropped too. None when there is no usable copy.
+pub(crate) fn load_cached(
+    roots: &[PathBuf],
     index: &Arc<RwLock<Index>>,
     progress: &Arc<ScanProgress>,
-) -> io::Result<()> {
-    let path = cache::cache_path(root).ok_or_else(|| io::Error::other("no cache folder"))?;
-    let drive = root.to_string_lossy().trim_end_matches('\\').to_string();
-    let volume = File::open(format!(r"\\.\{drive}"))?;
-    let (journal_id, first, next) =
-        query_journal(&volume).ok_or_else(|| io::Error::other("no change journal"))?;
-    let (loaded, saved) = cache::load(&path)?;
-    if saved.journal_id != journal_id || saved.usn < first || saved.usn > next {
-        return Err(io::Error::other("cache is older than the change journal"));
+) -> Option<Vec<PathBuf>> {
+    let path = cache::cache_path()?;
+    let mut loaded = match cache::load(&path) {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            eprintln!("saved index not used: {err}");
+            return None;
+        }
+    };
+    let wanted: Vec<char> = roots.iter().map(|r| drive_letter(r)).collect();
+    let mut watch = Vec::new();
+    let mut gone = Vec::new();
+    for (slot, v) in loaded.volumes.iter_mut().enumerate() {
+        let fresh = wanted
+            .contains(&v.letter)
+            .then(|| open_volume(v.letter).ok())
+            .flatten()
+            .and_then(|f| {
+                let (id, first, next) = query_journal(&f)?;
+                (id == v.journal.0 && v.journal.1 >= first && v.journal.1 <= next).then_some(f)
+            });
+        match fresh {
+            Some(file) => watch.push((slot, file)),
+            None => {
+                gone.push(v.root);
+                // Nothing points into the dropped entries any more.
+                v.record_ids.clear();
+                v.letter = '?';
+            }
+        }
     }
-    progress.entries.store(loaded.entries.len(), Ordering::Relaxed);
+    if watch.is_empty() {
+        return None;
+    }
+    loaded.delete_roots(&gone);
+    let kept: Vec<char> = loaded.volumes.iter().map(|v| v.letter).collect();
+    progress.entries.store(loaded.live_len(), Ordering::Relaxed);
     *crate::write_index(index) = loaded;
-    spawn_watcher(volume, journal_id, saved.usn, index, progress)
+    for (slot, file) in watch {
+        if spawn_watcher(file, slot, index, progress).is_err() {
+            return None;
+        }
+    }
+    Some(roots.iter().filter(|r| !kept.contains(&drive_letter(r))).cloned().collect())
 }
 
-/// Saves the index next to the others; failures only cost a slower start.
+/// One save at a time: every drive's watcher saves now and then.
+static SAVING: Mutex<()> = Mutex::new(());
+
+/// Saves the index; failures only cost a slower start.
 pub(crate) fn save_cache(index: &RwLock<Index>) {
+    let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(path) = cache::cache_path() else { return };
     let idx = index.read().unwrap();
-    let Some(root) = idx.entries.iter().find(|e| e.parent == NO_PARENT) else { return };
-    let Some(path) = cache::cache_path(Path::new(&*root.name)) else { return };
     if let Err(err) = cache::save(&idx, &path) {
         eprintln!("could not save the index: {err}");
     }
@@ -440,22 +488,25 @@ enum Op {
     Create { record: u64, parent: EntryId, name: Box<str>, is_dir: bool, stat: PathBuf },
 }
 
-use std::path::PathBuf;
-
 /// Follows the change journal forever, applying creates, deletes, renames
 /// and size/time changes to the index. Stops if the journal is reset.
 fn watch_journal(
     volume: File,
-    journal_id: u64,
-    mut usn: i64,
+    slot: usize,
     index: Arc<RwLock<Index>>,
     progress: Arc<ScanProgress>,
 ) {
-    progress.live.store(true, Ordering::Relaxed);
+    let (journal_id, mut usn) = index.read().unwrap().volumes[slot].journal;
+    // A rescan replaces the index: this watcher then belongs to nothing.
+    let epoch = progress.epoch.load(Ordering::SeqCst);
+    let current = || progress.epoch.load(Ordering::SeqCst) == epoch;
     let mut buf = vec![0u8; 256 * 1024];
     let mut last_save = std::time::Instant::now();
     let mut unsaved = false;
     loop {
+        if !current() {
+            return;
+        }
         if unsaved && last_save.elapsed() >= SAVE_EVERY {
             save_cache(&index);
             last_save = std::time::Instant::now();
@@ -495,10 +546,15 @@ fn watch_journal(
         usn = i64::from_le_bytes(buf[0..8].try_into().unwrap());
         let changes = parse_usn_records(&buf[8..returned]);
         unsaved = true;
+        if !current() {
+            return;
+        }
         if changes.is_empty() {
-            crate::write_index(&index).journal.1 = usn;
+            if let Some(v) = crate::write_index(&index).volumes.get_mut(slot) {
+                v.journal.1 = usn;
+            }
         } else {
-            apply_changes(&changes, usn, &index);
+            apply_changes(&changes, usn, &index, slot);
             if index.read().unwrap().ranks_stale() {
                 crate::rebuild_ranks(&index);
             }
@@ -511,7 +567,10 @@ fn watch_journal(
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
     }
-    progress.live.store(false, Ordering::Relaxed);
+    // A drive is no longer followed: offer a fresh scan.
+    if current() {
+        progress.live.store(false, Ordering::Relaxed);
+    }
 }
 
 /// Parses USN_RECORD_V2 entries.
@@ -543,12 +602,16 @@ fn parse_usn_records(mut b: &[u8]) -> Vec<Change> {
     out
 }
 
-fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>) {
+fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>, slot: usize) {
     // 1. Match changes against the index (read lock).
     let ops: Vec<Op> = {
         let idx = index.read().unwrap();
+        if slot >= idx.volumes.len() {
+            return;
+        }
         let id_of = |record: u64| {
-            idx.record_ids
+            idx.volumes[slot]
+                .record_ids
                 .get(record as usize)
                 .copied()
                 .filter(|&id| id != NO_PARENT && !idx.entries[id as usize].deleted)
@@ -604,12 +667,16 @@ fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>) {
 
     // 3. Apply (write lock).
     let mut idx = crate::write_index(index);
-    idx.journal.1 = usn;
+    // The index was replaced while the disk was read (a rescan).
+    if slot >= idx.volumes.len() {
+        return;
+    }
+    idx.volumes[slot].journal.1 = usn;
     for (op, (size, modified)) in ops.into_iter().zip(metas) {
         match op {
             Op::Delete { id, record } => {
                 idx.mark_deleted(id);
-                idx.record_ids[record as usize] = NO_PARENT;
+                idx.volumes[slot].record_ids[record as usize] = NO_PARENT;
             }
             Op::Update { id, rename, .. } => {
                 if let Some((name, parent)) = rename {
@@ -620,11 +687,12 @@ fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>) {
             Op::Create { record, parent, name, is_dir, .. } => {
                 let size = if is_dir { 0 } else { size };
                 let id = idx.push(Entry::new(name, parent, is_dir, size, modified));
-                let slot = record as usize;
-                if slot >= idx.record_ids.len() {
-                    idx.record_ids.resize(slot + 1, NO_PARENT);
+                let ids = &mut idx.volumes[slot].record_ids;
+                let at = record as usize;
+                if at >= ids.len() {
+                    ids.resize(at + 1, NO_PARENT);
                 }
-                idx.record_ids[slot] = id;
+                ids[at] = id;
             }
         }
     }

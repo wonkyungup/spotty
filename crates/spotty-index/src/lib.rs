@@ -3,8 +3,8 @@
 //! Every file and folder under the scanned roots is one [`Entry`]: its name,
 //! the id of its parent (so a path is stored once per folder instead of once
 //! per file), its size and its modification time. Search is a
-//! case-insensitive substring match on names only (every whitespace-separated
-//! term must match), run in parallel.
+//! case-insensitive substring match on names, with filters for extensions,
+//! paths and excluded words (see [`query`]), run in parallel.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,12 +12,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, RwLockWriteGuard, TryLockError};
 use std::time::UNIX_EPOCH;
 
-use rayon::prelude::*;
-
 #[cfg(windows)]
 mod cache;
 #[cfg(windows)]
 mod ntfs;
+mod query;
 mod ranks;
 
 use ranks::Ranks;
@@ -80,14 +79,25 @@ pub enum SortKey {
 pub struct Index {
     entries: Vec<Entry>,
     deleted: usize,
-    /// NTFS record number -> entry id, for applying USN journal changes.
     /// Precomputed sort orders.
     ranks: Ranks,
+    /// The NTFS drives read through their MFT, whose change journals are followed.
     #[cfg(windows)]
-    record_ids: Vec<EntryId>,
+    volumes: Vec<Volume>,
+}
+
+/// One NTFS drive in the index.
+#[cfg(windows)]
+#[derive(Debug, Default)]
+pub(crate) struct Volume {
+    /// Drive letter, uppercase.
+    pub(crate) letter: char,
+    /// The drive's root entry.
+    pub(crate) root: EntryId,
+    /// NTFS record number -> entry id, for applying USN journal changes.
+    pub(crate) record_ids: Vec<EntryId>,
     /// Change journal id and the position the index is in step with.
-    #[cfg(windows)]
-    journal: (u64, i64),
+    pub(crate) journal: (u64, i64),
 }
 
 impl Index {
@@ -115,6 +125,45 @@ impl Index {
         if !e.deleted {
             e.deleted = true;
             self.deleted += 1;
+        }
+    }
+
+    /// The root each entry lives under (for roots, themselves).
+    fn roots_of(&self) -> Vec<EntryId> {
+        let n = self.entries.len();
+        let mut root = vec![NO_PARENT; n];
+        let mut chain = Vec::new();
+        for start in 0..n {
+            let mut cur = start;
+            while root[cur] == NO_PARENT {
+                chain.push(cur);
+                match self.entries[cur].parent {
+                    NO_PARENT => {
+                        root[cur] = cur as EntryId;
+                        break;
+                    }
+                    p => cur = p as usize,
+                }
+            }
+            let r = root[cur];
+            for c in chain.drain(..) {
+                root[c] = r;
+            }
+        }
+        root
+    }
+
+    /// Drops every entry under these roots (the roots too).
+    #[cfg(windows)]
+    fn delete_roots(&mut self, gone: &[EntryId]) {
+        if gone.is_empty() {
+            return;
+        }
+        let root = self.roots_of();
+        for (id, r) in root.into_iter().enumerate() {
+            if gone.contains(&r) {
+                self.mark_deleted(id as EntryId);
+            }
         }
     }
 
@@ -182,27 +231,6 @@ impl Index {
         }
     }
 
-    /// Ids of every entry whose name contains all terms of `query`,
-    /// ignoring case; every entry when the query is empty.
-    /// Folders first, then files, each in scan order.
-    pub fn search(&self, query: &str) -> Vec<EntryId> {
-        let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        let mut hits: Vec<EntryId> = self
-            .entries
-            .par_iter()
-            .enumerate()
-            .filter(|(_, e)| {
-                // Roots carry a full path as their name; skip them.
-                e.parent != NO_PARENT
-                    && !e.deleted
-                    && terms.iter().all(|t| e.lower().contains(t.as_str()))
-            })
-            .map(|(i, _)| i as EntryId)
-            .collect();
-        hits.par_sort_by_key(|&id| !self.entries[id as usize].is_dir);
-        hits
-    }
-
 }
 
 /// Progress of a running scan, readable from any thread.
@@ -221,12 +249,16 @@ pub struct ScanProgress {
     pub epoch: AtomicU64,
 }
 
-/// The roots to scan when none are given: the whole system drive.
+/// The roots to scan when none are given: every local drive on Windows
+/// (fixed disks and USB drives, not network or optical drives), the whole
+/// disk elsewhere.
 pub fn default_roots() -> (Vec<PathBuf>, Vec<PathBuf>) {
-    if cfg!(windows) {
-        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-        (vec![PathBuf::from(format!("{drive}\\"))], Vec::new())
-    } else if cfg!(target_os = "macos") {
+    #[cfg(windows)]
+    {
+        (local_drives(), Vec::new())
+    }
+    #[cfg(not(windows))]
+    if cfg!(target_os = "macos") {
         // `/System/Volumes/Data` holds the same files as `/Users` etc.
         // (firmlinks), and `/Volumes` holds other disks.
         let excluded = ["/System/Volumes", "/Volumes", "/dev", "/private/var/vm"];
@@ -279,17 +311,31 @@ fn start_scan(
     std::thread::Builder::new()
         .name("spotty-scan".into())
         .spawn(move || {
-            let roots_len = roots.len();
-            let mut from_cache = false;
-            for root in roots {
+            // Whole drives only (the default): a saved copy of some folders
+            // would be read back for the whole drive.
+            #[cfg(windows)]
+            let drives = roots.iter().all(|r| is_drive_root(r));
+            #[cfg(not(windows))]
+            let drives = false;
+            // Saved drives plus what changed since: shown at once, while the
+            // drives that were not saved are read in the background.
+            let mut todo = roots.clone();
+            let mut shown = false;
+            #[cfg(windows)]
+            if use_cache && drives {
+                if let Some(rest) = ntfs::load_cached(&roots, &index, &p) {
+                    p.used_mft.store(true, Ordering::Relaxed);
+                    p.done.store(true, Ordering::Release);
+                    shown = true;
+                    todo = rest;
+                }
+            }
+            if shown && todo.is_empty() {
+                return;
+            }
+            for root in todo {
                 #[cfg(windows)]
                 if is_drive_root(&root) {
-                    // Saved index plus what changed since: shown at once.
-                    if use_cache && roots_len == 1 && ntfs::load_volume(&root, &index, &p).is_ok() {
-                        p.used_mft.store(true, Ordering::Relaxed);
-                        from_cache = true;
-                        continue;
-                    }
                     match ntfs::scan_volume(&root, &index, &p) {
                         Ok(()) => {
                             p.used_mft.store(true, Ordering::Relaxed);
@@ -300,18 +346,52 @@ fn start_scan(
                 }
                 scan_root(&root, &excluded, &index, &p);
             }
-            if !from_cache {
-                // Sort orders for the whole index, before anything is shown.
-                rebuild_ranks(&index);
+            // Sort orders for the whole index, before anything is shown.
+            rebuild_ranks(&index);
+            p.entries.store(index.read().unwrap().live_len(), Ordering::Relaxed);
+            if shown {
+                // Already on screen: have the views search again.
+                p.generation.fetch_add(1, Ordering::Release);
             }
             p.done.store(true, Ordering::Release);
-            // Save a fresh full scan so the next start is instant.
+            // Save a fresh scan so the next start is instant.
             #[cfg(windows)]
-            if !from_cache && roots_len == 1 && p.used_mft.load(Ordering::Relaxed) {
+            if drives && p.used_mft.load(Ordering::Relaxed) {
                 ntfs::save_cache(&index);
             }
+            let _ = drives;
         })
         .expect("failed to start scan thread");
+}
+
+/// `C:\`, `D:\`, ...: the drives that hold files on this machine, the
+/// system drive first.
+#[cfg(windows)]
+fn local_drives() -> Vec<PathBuf> {
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    use windows::core::HSTRING;
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    let system = std::env::var("SystemDrive")
+        .ok()
+        .and_then(|d| d.chars().next())
+        .unwrap_or('C')
+        .to_ascii_uppercase();
+    let mask = unsafe { GetLogicalDrives() };
+    let mut drives: Vec<char> = (0..26u8)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| (b'A' + i) as char)
+        .filter(|&l| {
+            let kind = unsafe { GetDriveTypeW(&HSTRING::from(format!("{l}:\\"))) };
+            // An empty card reader still reports removable: skip drives with no files.
+            (kind == DRIVE_FIXED || kind == DRIVE_REMOVABLE) && Path::new(&format!("{l}:\\")).exists()
+        })
+        .collect();
+    drives.sort_by_key(|&l| (l != system, l));
+    if drives.is_empty() {
+        drives.push(system);
+    }
+    drives.into_iter().map(|l| PathBuf::from(format!("{l}:\\"))).collect()
 }
 
 /// `C:\` and the like.
@@ -418,31 +498,49 @@ mod tests {
     #[test]
     fn cache_round_trip() {
         let tmp = std::env::temp_dir().join(format!("spotty-cache-{}", std::process::id()));
-        fs::create_dir_all(tmp.join("Docs/Old")).unwrap();
-        fs::write(tmp.join("Docs/b.txt"), "12").unwrap();
-        fs::write(tmp.join("Docs/Old/A.md"), "1").unwrap();
-        fs::write(tmp.join("gone.txt"), "1").unwrap();
-        let index = scan(&tmp, Vec::new());
+        let main = tmp.join("Main");
+        fs::create_dir_all(main.join("Docs/Old")).unwrap();
+        fs::write(main.join("Docs/b.txt"), "12").unwrap();
+        fs::write(main.join("Docs/Old/A.md"), "1").unwrap();
+        fs::write(main.join("gone.txt"), "1").unwrap();
+        // A second root, standing in for a drive without a journal: not saved.
+        let other = tmp.join("Other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("usb.txt"), "1").unwrap();
+
+        let index = Arc::new(RwLock::new(Index::default()));
+        let progress = scan_in_background(vec![main.clone(), other.clone()], Vec::new(), index.clone());
+        while !progress.done.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
         {
             let mut idx = index.write().unwrap();
             let gone = idx.search("gone")[0];
             idx.mark_deleted(gone);
-            idx.journal = (7, 42);
+            // The first root is entry 0; pretend it is drive C: with a journal.
+            idx.volumes.push(Volume { letter: 'C', root: 0, record_ids: vec![0, 1], journal: (7, 42) });
         }
         let file = tmp.join("cache.bin");
         cache::save(&index.read().unwrap(), &file).unwrap();
-        let (loaded, saved) = cache::load(&file).unwrap();
-        assert_eq!((saved.journal_id, saved.usn), (7, 42));
-        let idx = index.read().unwrap();
-        assert_eq!(loaded.len(), idx.live_len());
+        let loaded = cache::load(&file).unwrap();
+        assert_eq!(loaded.volumes.len(), 1);
+        assert_eq!((loaded.volumes[0].letter, loaded.volumes[0].journal), ('C', (7, 42)));
+        // Main, Docs, Old, b.txt, A.md: nothing deleted, nothing from Other.
+        assert_eq!(loaded.len(), 5);
+        assert!(loaded.search("usb").is_empty());
         assert!(loaded.search("gone").is_empty());
         let hit = loaded.search("a.md")[0];
-        assert_eq!(loaded.path(hit), tmp.join("Docs/Old/A.md"));
+        assert_eq!(loaded.path(hit), main.join("Docs/Old/A.md"));
+
+        let idx = index.read().unwrap();
         for key in [SortKey::Name, SortKey::Path, SortKey::Size, SortKey::Kind] {
             let names = |i: &Index| {
                 let mut ids = i.search("");
                 i.sort(&mut ids, key, false);
-                ids.iter().map(|&id| i.name(id).to_string()).collect::<Vec<_>>()
+                ids.iter()
+                    .filter(|&&id| i.path(id).starts_with(&main))
+                    .map(|&id| i.name(id).to_string())
+                    .collect::<Vec<_>>()
             };
             assert_eq!(names(&loaded), names(&idx), "{key:?}");
         }
@@ -484,6 +582,20 @@ mod tests {
 
         // An empty query lists everything except the root.
         assert_eq!(idx.search("   ").len(), 5);
+
+        // Filters: extension, excluded words, paths, phrases.
+        assert_eq!(idx.search("ext:txt").len(), 1);
+        assert_eq!(idx.search("ext:md;txt").len(), 2);
+        assert_eq!(idx.search("ext:txt").len(), idx.search("ext:TXT").len());
+        let no_report = idx.search("-report");
+        assert!(no_report.iter().all(|&id| !idx.name(id).contains("Report")));
+        assert_eq!(no_report.len(), 4);
+        assert_eq!(idx.search("path:beta ext:txt").len(), 1);
+        assert_eq!(idx.search("alpha/beta").len(), 2, "beta and the file in it");
+        assert_eq!(idx.search("beta\\report").len(), 1, "reaching into the name");
+        assert_eq!(idx.search("path:alpha -path:beta").len(), 2, "Alpha and notes.md");
+        assert_eq!(idx.search("\"report final\"").len(), 1);
+        assert!(idx.search("\"final report\"").is_empty());
 
         // Entries added after the ranks were built still sort into place.
         drop(idx);
@@ -546,10 +658,11 @@ mod bench {
         {
             let file = std::env::temp_dir().join("spotty-bench.bin");
             let t = Instant::now();
+            idx.volumes.push(Volume { letter: 'C', root: 0, record_ids: vec![0], journal: (1, 1) });
             cache::save(&idx, &file).unwrap();
             println!("save: {:?} ({} MB)", t.elapsed(), fs::metadata(&file).unwrap().len() >> 20);
             let t = Instant::now();
-            let (loaded, _) = cache::load(&file).unwrap();
+            let loaded = cache::load(&file).unwrap();
             println!("load: {:?} ({} entries)", t.elapsed(), loaded.len());
             fs::remove_file(&file).ok();
         }

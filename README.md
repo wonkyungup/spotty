@@ -1,6 +1,6 @@
 # Spotty 🐶
 
-**Find any file on your drive by name, as fast as you can type.**
+**Find any file on your drives by name, as fast as you can type.**
 Spotty indexes the 1.6 million files on a typical C: drive in a few seconds, then filters them on every keystroke.
 
 - Platform: **Windows 10/11** (NTFS drives). macOS support is in progress.
@@ -11,10 +11,11 @@ Spotty indexes the 1.6 million files on a typical C: drive in a few seconds, the
 ## What it is
 
 File Explorer search is slow, and Windows Search only covers the folders it has indexed.
-Spotty keeps the **name of every file and folder on the drive** in memory and narrows the list down while you type.
+Spotty keeps the **name of every file and folder on your drives** in memory and narrows the list down while you type.
 
 - **Fast indexing**: reads the NTFS Master File Table (MFT) directly, so the whole C: drive (about 1.6M entries) is indexed in 6–7 seconds.
-- **Instant restarts**: the index is saved to disk, so from the second launch on the list appears in under a second.
+- **Every drive**: fixed disks and USB drives, all in one list. NTFS drives are read through their MFT; others (FAT, exFAT) are walked folder by folder.
+- **Instant restarts**: the index is saved to disk, so from the second launch on the list appears in under a second. A drive that changed too much while Spotty was closed, or was just plugged in, is read again in the background while the others are already searchable.
 - **Live updates**: files you create, delete or rename show up within about a second, by following the NTFS change journal (USN Journal).
 - **Smooth UI**: drawn on the GPU with [gpui](https://github.com/zed-industries/zed) and a virtual list, so millions of rows scroll and sort without stutter.
 
@@ -24,6 +25,16 @@ Spotty keeps the **name of every file and folder on the drive** in memory and na
 - Results update as you type. Matching ignores case.
 - Separate words with spaces to find names that contain **all** of them, e.g. `report 2026 pdf`.
 - Spotty searches file and folder **names**, not their contents.
+
+| Write | Finds |
+|---|---|
+| `report 2026` | names containing both words |
+| `"annual report"` | names containing the phrase, space included |
+| `-temp` | names **not** containing `temp` (any of the forms below can be negated too) |
+| `ext:pdf` · `ext:pdf;docx` | files with one of these extensions |
+| `path:projects` · `src\main` | the full path contains it (a word with `\` or `/` is matched against paths) |
+
+For example `invoice ext:pdf path:downloads -old`.
 
 ### Results
 - Columns: Name · Path · Date modified · Type · Size.
@@ -45,7 +56,17 @@ Spotty keeps the **name of every file and folder on the drive** in memory and na
 - Drag tabs within the tab bar to reorder them.
 
 ### Theme
-- Switch between dark and light with one click.
+- Dark, light, or follow the system setting.
+
+### Picking up where you left off
+- The theme, language, window size and position, open tabs (with their searches and sort orders) and the details pane are restored on the next launch.
+- If the screen the window was on is gone, the window opens centred instead.
+
+### Running in the background
+- Closing the last window leaves Spotty in the notification area, still following changes on disk, so it is ready the moment you call it.
+- The notification area icon: click to open; right-click for **Hotkey…**, **Keep running when closed**, **Start with Windows** and **Quit**.
+- **A global hotkey** brings Spotty to the front from anywhere. There is none at first, so no combination another program uses is taken. Pick one with **Hotkey…**: press the combination (with Ctrl, Alt or Win), then **Save**. If another program already holds it, the dialog says so; **Turn off** removes it.
+- Starting Spotty again while it runs in the background shows the running copy rather than starting a second one.
 
 ### Language
 - Korean, English, Japanese and Simplified Chinese. Spotty starts in the system's language (English if it speaks none of these).
@@ -67,6 +88,7 @@ Spotty keeps the **name of every file and folder on the drive** in memory and na
 | Enter | Open |
 | Ctrl+Enter | Open file location |
 | F5 | Search the current tab again |
+| The hotkey you pick (notification area icon → Hotkey…) | Bring Spotty to the front from anywhere |
 
 ## Administrator rights and UAC
 
@@ -82,8 +104,8 @@ Everything lives in `%LOCALAPPDATA%\Spotty`.
 
 | Path | Contents |
 |---|---|
-| `language.txt` | The language you picked from the toolbar. Delete it to follow the system language again. |
-| `index-C.bin` | The saved index for drive C: (about 110 MB). Safe to delete; it is rebuilt on the next launch. |
+| `settings.txt` | Language, theme, window, tabs, hotkey and background setting, one `key=value` per line. Safe to edit or delete. |
+| `index.bin` | The saved index of every NTFS drive (about 110 MB per 1.6M files). Safe to delete; it is rebuilt on the next launch. |
 | `Logs\spotty.log` | How each run started and ended (last 200 lines). |
 | `Logs\crash.log` | Written if Spotty crashes. Please attach it when reporting a problem. |
 
@@ -101,7 +123,7 @@ cargo build --release
 # The program: target\release\spotty.exe
 ```
 
-To index only certain folders, pass them as arguments: `spotty.exe D:\Projects`
+To index only certain folders, pass them as arguments: `spotty.exe D:\Projects` (a copy started this way does not stay in the background).
 
 > The program is not code-signed yet, so Windows SmartScreen may warn you on first launch.
 
@@ -116,7 +138,7 @@ To index only certain folders, pass them as arguments: `spotty.exe D:\Projects`
 
 - macOS support (FSEvents)
 - Release builds and code signing
-- Running in the background
+- Drives plugged in while Spotty runs (for now: **Index again**, or restart)
 
 ## License
 
