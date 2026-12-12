@@ -866,6 +866,11 @@ mod tests {
         assert_eq!(idx.search("beta\\report").len(), 1, "reaching into the name");
         assert_eq!(idx.search("path:alpha -path:beta").len(), 2, "Alpha and notes.md");
         assert_eq!(idx.search("\"report final\"").len(), 1);
+        // Sizes (folders have none) and dates.
+        assert_eq!(idx.search("size:>3"), idx.search("report"));
+        assert_eq!(idx.search("size:<2"), idx.search("notes"));
+        assert_eq!(idx.search("dm:7d").len(), 5, "everything was just made");
+        assert!(idx.search("dm:<2000").is_empty());
         assert!(idx.search("\"final report\"").is_empty());
 
         // Entries added after the ranks were built still sort into place.

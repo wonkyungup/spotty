@@ -34,8 +34,13 @@ Spotty keeps the **name of every file and folder on your drives** in memory and 
 | `-temp` | names **not** containing `temp` (any of the forms below can be negated too) |
 | `ext:pdf` · `ext:pdf;docx` | files with one of these extensions |
 | `path:projects` · `src\main` | the full path contains it (a word with `\` or `/` is matched against paths) |
+| `size:>100mb` · `size:<1kb` · `size:10mb..1gb` | files by size; `size:100mb` alone means that much or more, `size:empty` finds empty files |
+| `dm:today` · `dm:yesterday` · `dm:7d` · `dm:2w` · `dm:3m` · `dm:1y` | modified today, yesterday, or in the last 7 days, 2 weeks, 3 months, a year |
+| `dm:2026-12-01` · `dm:2026-12` · `dm:2026` · `dm:>2026-01-01` · `dm:2025..2026-03` | modified on that day, in that month or year, after it, or between |
 
-For example `invoice ext:pdf path:downloads -old`.
+For example `invoice ext:pdf path:downloads -old`, or `ext:mp4 size:>1gb dm:<2025` for big old videos.
+
+Korean works too: `크기:>100mb`, `날짜:오늘`, `날짜:어제`, `날짜:7일`, `날짜:2주`, `날짜:3개월`, `날짜:1년`. Dates are in local time.
 
 ### Results
 - Columns: Name · Path · Date modified · Type · Size.

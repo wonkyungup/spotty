@@ -6,7 +6,16 @@
 //! - `ext:pdf` or `ext:pdf;docx`: files with one of these extensions
 //! - `path:projects` or any word with `\` or `/` in it, like `src\main`:
 //!   the full path contains it
+//! - `size:>100mb`, `size:<1kb`, `size:10mb..1gb`, `size:100mb` (that
+//!   much or more), `size:empty`: files by size
+//! - `dm:today`, `dm:yesterday`, `dm:7d` (also `2w`, `3m`, `1y`: that
+//!   long ago until now), `dm:2026-12-01`, `dm:2026-12`, `dm:2026`, with
+//!   `>`, `<` or `a..b` too: by date modified, in local time
+//!
+//! Korean works as well: `크기:`, `날짜:`, `오늘`, `어제`, `7일`, `2주`,
+//! `3개월`, `1년`.
 
+use chrono::{DateTime, Local, Months, NaiveDate, TimeZone};
 use rayon::prelude::*;
 
 use crate::{Entry, EntryId, Index, NO_PARENT, SortKey};
@@ -16,6 +25,10 @@ enum Filter {
     Name(String),
     Ext(Vec<String>),
     Path(String),
+    /// File size in bytes: from (inclusive) to (exclusive).
+    Size(u64, u64),
+    /// Modification time in Unix seconds: from (inclusive) to (exclusive).
+    Modified(i64, i64),
 }
 
 #[derive(Debug, PartialEq)]
@@ -68,6 +81,11 @@ fn normalize_path(s: &str) -> String {
 
 impl Query {
     pub(crate) fn parse(query: &str) -> Query {
+        Self::parse_at(query, Local::now())
+    }
+
+    /// `now` is what `today` and `7d` count from.
+    fn parse_at(query: &str, now: DateTime<Local>) -> Query {
         let mut terms = Vec::new();
         for token in tokens(query) {
             if token == "-" {
@@ -94,6 +112,13 @@ impl Query {
                     continue;
                 }
                 Filter::Path(normalize_path(path))
+            } else if let Some(v) = strip_any(&lower, &["size:", "크기:"]) {
+                // Half-typed values match everything until they make sense.
+                let Some((from, to)) = parse_size(v) else { continue };
+                Filter::Size(from, to)
+            } else if let Some(v) = strip_any(&lower, &["dm:", "modified:", "날짜:"]) {
+                let Some((from, to)) = parse_modified(v, now) else { continue };
+                Filter::Modified(from, to)
             } else if lower.contains(['\\', '/']) {
                 Filter::Path(normalize_path(&lower))
             } else if lower.is_empty() {
@@ -109,6 +134,121 @@ impl Query {
     fn needs_paths(&self) -> bool {
         self.terms.iter().any(|t| matches!(t.filter, Filter::Path(_)))
     }
+
+    /// `dm:today` and `dm:7d` move with the clock.
+    fn has_dates(&self) -> bool {
+        self.terms.iter().any(|t| matches!(t.filter, Filter::Modified(..)))
+    }
+}
+
+fn strip_any<'a>(s: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+    prefixes.iter().find_map(|p| s.strip_prefix(p))
+}
+
+/// `>x`, `>=x`, `<x`, `<=x`, `=x`, `a..b` or `x`, where each value stands
+/// for a span [start, end) (a day, a month, a number of bytes). True when it
+/// was a bare value.
+fn parse_range<T: Copy>(
+    v: &str,
+    span: impl Fn(&str) -> Option<(T, T)>,
+    lowest: T,
+    highest: T,
+) -> Option<((T, T), bool)> {
+    let range = if let Some(x) = v.strip_prefix(">=") {
+        (span(x)?.0, highest)
+    } else if let Some(x) = v.strip_prefix("<=") {
+        (lowest, span(x)?.1)
+    } else if let Some(x) = v.strip_prefix('>') {
+        (span(x)?.1, highest)
+    } else if let Some(x) = v.strip_prefix('<') {
+        (lowest, span(x)?.0)
+    } else if let Some(x) = v.strip_prefix('=') {
+        span(x)?
+    } else if let Some((a, b)) = v.split_once("..") {
+        (span(a)?.0, span(b)?.1)
+    } else {
+        return span(v).map(|s| (s, true));
+    };
+    Some((range, false))
+}
+
+/// `100mb`, `1.5g`, `512` (bytes): units of 1024, as Explorer shows sizes.
+fn bytes(v: &str) -> Option<(u64, u64)> {
+    let split = v.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(v.len());
+    let (number, unit) = v.split_at(split);
+    let number: f64 = number.parse().ok()?;
+    let scale: u64 = match unit {
+        "" | "b" => 1,
+        "k" | "kb" => 1 << 10,
+        "m" | "mb" => 1 << 20,
+        "g" | "gb" => 1 << 30,
+        "t" | "tb" => 1 << 40,
+        _ => return None,
+    };
+    let x = (number * scale as f64) as u64;
+    Some((x, x.saturating_add(1)))
+}
+
+fn parse_size(v: &str) -> Option<(u64, u64)> {
+    if v == "empty" || v == "비어있음" {
+        return Some((0, 1));
+    }
+    let ((from, to), bare) = parse_range(v, bytes, 0, u64::MAX)?;
+    // `size:100mb` means at least that much: exactly 100 MB would find nothing.
+    Some(if bare { (from, u64::MAX) } else { (from, to) })
+}
+
+/// Unix time of a day's local midnight.
+fn midnight(day: NaiveDate) -> Option<i64> {
+    let local = Local.from_local_datetime(&day.and_hms_opt(0, 0, 0)?);
+    // A clock change at midnight skips it: the day starts an hour later.
+    local
+        .earliest()
+        .or_else(|| Local.from_local_datetime(&day.and_hms_opt(1, 0, 0)?).earliest())
+        .map(|t| t.timestamp())
+}
+
+/// The span a date value stands for, in Unix seconds.
+fn when(v: &str, now: DateTime<Local>) -> Option<(i64, i64)> {
+    let today = now.date_naive();
+    let day = |d: NaiveDate| Some((midnight(d)?, midnight(d.succ_opt()?)?));
+    match v {
+        "today" | "오늘" => return day(today),
+        "yesterday" | "어제" => return day(today.pred_opt()?),
+        _ => {}
+    }
+    let split = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
+    let (number, unit) = v.split_at(split);
+    if !number.is_empty() && !unit.is_empty() && !unit.starts_with(['-', '.', '/']) {
+        // 7d, 2w, 3m, 1y: from that long ago until now (and on).
+        let n: u32 = number.parse().ok()?;
+        let since = match unit {
+            "d" | "일" => now.timestamp() - n as i64 * 86_400,
+            "w" | "주" => now.timestamp() - n as i64 * 7 * 86_400,
+            "m" | "개월" | "달" => now.checked_sub_months(Months::new(n))?.timestamp(),
+            "y" | "년" => now.checked_sub_months(Months::new(n.checked_mul(12)?))?.timestamp(),
+            _ => return None,
+        };
+        return Some((since, i64::MAX));
+    }
+    let parts: Option<Vec<u32>> = v.split(['-', '.', '/']).map(|p| p.parse().ok()).collect();
+    match parts?.as_slice() {
+        // Shorter numbers are a year still being typed.
+        &[y] if (1970..10_000).contains(&y) => {
+            let y = y as i32;
+            Some((midnight(NaiveDate::from_ymd_opt(y, 1, 1)?)?, midnight(NaiveDate::from_ymd_opt(y + 1, 1, 1)?)?))
+        }
+        &[y, m] if y >= 1970 => {
+            let first = NaiveDate::from_ymd_opt(y as i32, m, 1)?;
+            Some((midnight(first)?, midnight(first.checked_add_months(Months::new(1))?)?))
+        }
+        &[y, m, d] if y >= 1970 => day(NaiveDate::from_ymd_opt(y as i32, m, d)?),
+        _ => None,
+    }
+}
+
+fn parse_modified(v: &str, now: DateTime<Local>) -> Option<(i64, i64)> {
+    parse_range(v, |x| when(x, now), i64::MIN, i64::MAX).map(|(range, _)| range)
 }
 
 /// Lowercased full paths of folders, built only when a query looks at paths.
@@ -169,6 +309,10 @@ impl Term {
                 // Inside the folder path alone, or reaching into the name.
                 parent.contains(t.as_str()) || join(parent, &idx.lower_name(e)).contains(t.as_str())
             }
+            // Folders have no size of their own.
+            Filter::Size(from, to) => !e.is_dir() && (*from..*to).contains(&e.size),
+            // 0: the time is unknown.
+            Filter::Modified(from, to) => e.modified != 0 && (*from..*to).contains(&(e.modified as i64)),
         };
         hit != self.negated
     }
@@ -196,7 +340,9 @@ impl Index {
     ) -> bool {
         let Some(changed) = self.changed_since(since) else { return false };
         let query = Query::parse(query);
-        if changed.len() > 50_000 || query.needs_paths() {
+        // Dates like today or 7d move with the clock, for entries that did
+        // not change too.
+        if changed.len() > 50_000 || query.needs_paths() || query.has_dates() {
             return false;
         }
         if changed.is_empty() {
@@ -293,5 +439,36 @@ mod tests {
         );
         // Half-typed filters and a lone "-" match everything.
         assert!(Query::parse("ext: path: -").terms.is_empty());
+    }
+
+    #[test]
+    fn sizes_and_dates() {
+        let now = Local::now();
+        let filter = |q: &str| Query::parse_at(q, now).terms.into_iter().next().map(|t| t.filter);
+        assert_eq!(filter("size:>1kb"), Some(Filter::Size(1025, u64::MAX)));
+        assert_eq!(filter("size:<1KB"), Some(Filter::Size(0, 1024)));
+        assert_eq!(filter("size:<=1k"), Some(Filter::Size(0, 1025)));
+        assert_eq!(filter("크기:1.5mb"), Some(Filter::Size(1_572_864, u64::MAX)));
+        assert_eq!(filter("size:10mb..1gb"), Some(Filter::Size(10 << 20, (1 << 30) + 1)));
+        assert_eq!(filter("size:empty"), Some(Filter::Size(0, 1)));
+        assert_eq!(filter("size:>"), None, "still being typed");
+        assert_eq!(filter("size:12xb"), None);
+
+        let day = |y, m, d| midnight(NaiveDate::from_ymd_opt(y, m, d).unwrap()).unwrap();
+        assert_eq!(filter("dm:2026-12-01"), Some(Filter::Modified(day(2026, 12, 1), day(2026, 12, 2))));
+        assert_eq!(filter("dm:2026/12/01"), Some(Filter::Modified(day(2026, 12, 1), day(2026, 12, 2))));
+        assert_eq!(filter("dm:2026.12"), Some(Filter::Modified(day(2026, 12, 1), day(2027, 1, 1))));
+        assert_eq!(filter("날짜:2026"), Some(Filter::Modified(day(2026, 1, 1), day(2027, 1, 1))));
+        assert_eq!(filter("dm:>2026-01-31"), Some(Filter::Modified(day(2026, 2, 1), i64::MAX)));
+        assert_eq!(filter("dm:<2026"), Some(Filter::Modified(i64::MIN, day(2026, 1, 1))));
+        assert_eq!(filter("dm:2025..2026-03"), Some(Filter::Modified(day(2025, 1, 1), day(2026, 4, 1))));
+        assert_eq!(filter("dm:20"), None, "a year still being typed");
+        assert_eq!(filter("dm:2026-13"), None);
+        let today = now.date_naive();
+        assert_eq!(filter("dm:오늘"), Some(Filter::Modified(midnight(today).unwrap(), midnight(today.succ_opt().unwrap()).unwrap())));
+        assert_eq!(filter("dm:yesterday"), Some(Filter::Modified(midnight(today.pred_opt().unwrap()).unwrap(), midnight(today).unwrap())));
+        assert_eq!(filter("dm:7일"), Some(Filter::Modified(now.timestamp() - 7 * 86_400, i64::MAX)));
+        assert_eq!(filter("dm:2w"), filter("dm:14d"));
+        assert_eq!(filter("dm:1y"), filter("dm:12개월"));
     }
 }
