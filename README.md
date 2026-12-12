@@ -5,7 +5,7 @@
 **Find any file on your drives by name, as fast as you can type.**
 Spotty indexes the 1.6 million files on a typical C: drive (or a Mac's whole disk) in seconds, then filters them on every keystroke.
 
-- Platforms: **Windows 10/11** (NTFS drives) and **macOS** (APFS). The search, filters, results and settings are the same on both; only how the disk is read and the system integration differ.
+- Platforms: **Windows 10/11** (NTFS drives) and **macOS** (APFS). The search, filters, results and settings are the same on both; only how the disk is read and the system integration differ. **On a Mac, start with the [macOS guide](docs/macos.md)**: opening an unsigned app the first time and granting Full Disk Access.
 - License: [GPL-3.0-or-later](LICENSE)
 
 ---
@@ -125,6 +125,8 @@ Reading the MFT and following the change journal require **administrator rights*
 
 ## Full Disk Access (macOS)
 
+Step by step, with the first launch of an unsigned app: the [macOS guide](docs/macos.md).
+
 macOS hides much of the disk (Mail, Safari, other apps' data, parts of `~/Library`) from apps without **Full Disk Access**, so Spotty asks for it before indexing anything.
 
 - Without it, a window explains how to turn it on and stays until it is granted: **System Settings → Privacy & Security → Full Disk Access**.
@@ -156,11 +158,38 @@ cargo build --release
 # The program: target\release\spotty.exe (Windows), target/release/spotty (macOS)
 ```
 
-On macOS, building needs the Xcode command line tools and the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`). To get an app that starts from Finder, Launchpad or the Dock like any other, build it with `scripts/bundle-mac.sh` (it makes `target/release/Spotty.app`; add `--install` to copy it to `/Applications`), then give **Spotty** Full Disk Access when it asks.
+On macOS, see the [macOS guide](docs/macos.md) for installing and the first launch. Building needs the Xcode command line tools and the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`). To get an app that starts from Finder, Launchpad or the Dock like any other, build it with `scripts/bundle-mac.sh` (it makes `target/release/Spotty.app`; add `--install` to copy it to `/Applications`), then give **Spotty** Full Disk Access when it asks.
 
 To index only certain folders, pass them as arguments: `spotty.exe D:\Projects` (a copy started this way does not stay in the background).
 
 > The program is not code-signed yet, so Windows SmartScreen may warn you on first launch. On macOS, `Spotty.app` is signed ad hoc, not with a Developer ID; the bare `target/release/spotty` opens a Terminal window when double-clicked, so use the app.
+
+## Performance
+
+Measured on real disks, with release builds. Windows figures are coming.
+
+**macOS**: Mac mini, Apple M2 Pro, 16 GB, macOS 27.2, APFS SSD with about 1.74 million files and folders.
+
+| What | Time / size |
+|---|---|
+| First index of the whole disk (`getattrlistbulk`, in parallel) | **10.5 s** for 1,744,199 entries |
+| Sort orders built after it | 126 ms |
+| Next launch: saved index read | **72 ms** (75 MB file) |
+| Saving the index | 69 ms |
+| Catching up after a restart: 1,000 changed folders read again | 83 ms |
+| A new, renamed or deleted file showing up (FSEvents) | about 1 s |
+| Search: everything (empty box) | 10 ms, then 18 ms to sort 1.74M by size |
+| Search: `report` | 5.3 ms (1,796 hits) |
+| Search: `dog발` (Korean, composed) | 3.7 ms |
+| Search: `ext:pdf` | 3.0 ms (1,855 hits) |
+| Search: `size:>1gb` | 1.3 ms |
+| Search: `pdf \| hwp` | 11 ms (3,750 hits) |
+| Search: `*.dmg` (whole-name pattern) | 46 ms |
+| Search: `path:library type:folder` | 101 ms (354,362 hits) |
+| Index in memory | entries 40 MB, names 32 MB, sort orders 20 MB |
+| Memory of the app (Activity Monitor) | about 180 MB steady, about 240 MB at start-up |
+
+Searches run on every keystroke, over all entries in parallel; sorting a result list is usually well under a millisecond. To measure on your own Mac: `cargo test --release -p spotty-index whole_disk -- --ignored --nocapture`.
 
 ## How it is built
 

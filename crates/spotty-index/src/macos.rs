@@ -630,6 +630,17 @@ mod tests {
         crate::rebuild_ranks(&index);
         println!("ranks: {:?}", t.elapsed());
         println!("{}", index.read().unwrap().memory_report());
+        {
+            let idx = index.read().unwrap();
+            for q in ["", "report", "dog발", "*.dmg", "ext:pdf", "size:>1gb", "pdf | hwp", "path:library type:folder"] {
+                let t = Instant::now();
+                let mut hits = idx.search(q);
+                let found = t.elapsed();
+                let t = Instant::now();
+                idx.sort(&mut hits, crate::SortKey::Size, true);
+                println!("search {q:?}: {found:?}, {} hits, sorted by size in {:?}", hits.len(), t.elapsed());
+            }
+        }
         index.write().unwrap().volumes =
             vec![Volume { root: 0, history: [0; 16], event_id: 1, system: String::new() }];
         let file = std::env::temp_dir().join("spotty-whole-disk.bin");
