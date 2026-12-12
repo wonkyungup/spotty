@@ -8,6 +8,7 @@
 //! a search box where the address bar would be, a toolbar, a details table,
 //! an optional details pane on the right and a status bar.
 
+mod chips;
 mod hotkey;
 #[cfg(windows)]
 mod hotkey_dialog;
@@ -192,6 +193,21 @@ impl Spotty {
             _poll_task: poll_task,
             _subscriptions: Vec::new(),
         };
+        // Before key bindings, so the search box does not act on them first.
+        let me = cx.entity().downgrade();
+        let this_window = window.window_handle().window_id();
+        let intercept = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle().window_id() != this_window {
+                return;
+            }
+            let handled = me
+                .update(cx, |this, cx| this.search_box_key(&event.keystroke, window, cx))
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+        this._subscriptions.push(intercept);
         if seeds.is_empty() {
             this.new_tab(window, cx);
         } else {
@@ -716,6 +732,34 @@ impl Spotty {
         &self.tabs[self.active]
     }
 
+    /// Keys in the search box for the `/` filter menu and chips. Seen before
+    /// the box itself: its Enter would also open the selected file, and its
+    /// Backspace would empty the text before a chip could be removed.
+    fn search_box_key(&mut self, ks: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let m = &ks.modifiers;
+        if m.control || m.platform || m.alt {
+            return false;
+        }
+        let tab = self.active_tab().clone();
+        let input = tab.read(cx).input.clone();
+        if !input.read(cx).focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        let menu = tab.read(cx).menu(cx);
+        match (menu, ks.key.as_str()) {
+            (Some(_), "down") => tab.update(cx, |t, cx| t.menu_move(1, cx)),
+            (Some(_), "up") => tab.update(cx, |t, cx| t.menu_move(-1, cx)),
+            (Some((kinds, selected)), "enter" | "tab") => {
+                tab.update(cx, |t, cx| t.pick(kinds[selected], window, cx))
+            }
+            (Some(_), "escape") => tab.update(cx, |t, cx| t.close_menu(window, cx)),
+            (None, "enter") if !m.shift => return tab.update(cx, |t, cx| t.chip_from_text(window, cx)),
+            (None, "backspace") => return tab.update(cx, |t, cx| t.pop_chip(cx)),
+            _ => return false,
+        }
+        true
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let cmd = ks.modifiers.control || ks.modifiers.platform;
@@ -732,6 +776,8 @@ impl Spotty {
                 let prev = (self.active + self.tabs.len() - 1) % self.tabs.len();
                 self.activate(prev, window, cx);
             }
+            // With the `/` menu open the arrows are its (see search_box_key).
+            (false, _, "down" | "up") if tab.read(cx).menu(cx).is_some() => {}
             (false, shift, "down") => tab.update(cx, |t, cx| t.move_selection(1, shift, cx)),
             (false, shift, "up") => tab.update(cx, |t, cx| t.move_selection(-1, shift, cx)),
             (false, shift, "pagedown") => tab.update(cx, |t, cx| t.move_selection(20, shift, cx)),
@@ -906,6 +952,103 @@ impl Spotty {
 
     /// Explorer's command bar: theme and the details pane. Sorting is done
     /// by clicking the column headers, per tab.
+    /// The tab's chips, in front of the search text.
+    fn render_chips(&self, tab: &Entity<SearchTab>, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let chips = tab.read(cx).chips.clone();
+        h_flex().gap_1().children(chips.into_iter().enumerate().map(|(ix, chip)| {
+            let tab = tab.downgrade();
+            h_flex()
+                .id(("chip", ix))
+                .flex_none()
+                .gap_1()
+                .pl_2()
+                .pr_1()
+                .rounded(px(10.))
+                .bg(theme.accent)
+                .text_color(theme.accent_foreground)
+                .text_xs()
+                .child(div().opacity(0.7).child(chip.kind.label()))
+                .child(chip.value.clone())
+                .child(
+                    div()
+                        .id(("chip-x", ix))
+                        .px_1()
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(theme.muted))
+                        .child("×")
+                        .on_click(move |_, _, cx| {
+                            tab.update(cx, |t, cx| t.remove_chip(ix, cx)).ok();
+                        }),
+                )
+        }))
+    }
+
+    /// Under the search box: the `/` menu of filters, or the hint for the
+    /// filter waiting for its value.
+    fn render_filter_popup(&self, tab: &Entity<SearchTab>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let (menu, waiting) = {
+            let t = tab.read(cx);
+            (t.menu(cx), t.waiting(cx))
+        };
+        let panel = || {
+            v_flex()
+                .absolute()
+                .top_full()
+                .left(px(12.))
+                .w(px(420.))
+                .p_1()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
+                .shadow_lg()
+                .text_sm()
+        };
+        let body = if let Some((kinds, selected)) = menu {
+            let mut list = panel().child(
+                div().px_2().py_1().text_xs().text_color(theme.muted_foreground).child(t().filter_title),
+            );
+            for (ix, kind) in kinds.into_iter().enumerate() {
+                let tab = tab.downgrade();
+                list = list.child(
+                    h_flex()
+                        .id(("filter", ix))
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .when(ix == selected, |d| d.bg(theme.list_active))
+                        .hover(|d| d.bg(theme.list_active))
+                        .child(div().w(px(84.)).child(kind.label()))
+                        .child(div().w(px(44.)).text_color(theme.ring).child(kind.prefix()))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(kind.hint()))
+                        .on_click(move |_, window, cx| {
+                            tab.update(cx, |t, cx| t.pick(kind, window, cx)).ok();
+                        }),
+                );
+            }
+            list
+        } else if let Some(kind) = waiting {
+            panel().child(
+                h_flex()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .child(kind.label())
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(kind.hint()))
+                    .child(div().ml_auto().text_xs().text_color(theme.ring).child(t().filter_enter)),
+            )
+        } else {
+            return None;
+        };
+        Some(deferred(body).with_priority(2).into_any_element())
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
@@ -1353,11 +1496,13 @@ impl Render for Spotty {
             // Where Explorer has its address bar.
             .child(
                 div()
+                    .relative()
                     .px_3()
                     .py_2()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(Input::new(&input)),
+                    .child(Input::new(&input).prefix(self.render_chips(&tab, cx)))
+                    .children(self.render_filter_popup(&tab, cx)),
             )
             .child(self.render_toolbar(cx))
             .child(

@@ -8,6 +8,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::table::{TableEvent, TableState};
 use spotty_index::{EntryId, Index, SortKey};
 
+use crate::chips::{self, Chip, Kind};
 use crate::open_path;
 use crate::table::ResultsTable;
 
@@ -23,7 +24,12 @@ pub struct SearchTab {
     pub input: Entity<InputState>,
     pub table: Entity<TableState<ResultsTable>>,
     index: Arc<RwLock<Index>>,
+    /// The whole query: the chips' words, then the text.
     pub query: String,
+    /// Filters made into chips, in front of the text.
+    pub chips: Vec<Chip>,
+    /// The highlighted line of the `/` menu.
+    menu_selected: usize,
     /// The sort of the latest search, from when it was started: a header
     /// click is noticed by comparing with it. (Compared with the sort of
     /// finished results instead, every redraw during a slow search started
@@ -65,7 +71,9 @@ impl SearchTab {
         let subscriptions = vec![
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
-                    this.query = input.read(cx).value().to_string();
+                    let _ = input;
+                    this.menu_selected = 0;
+                    this.update_query(cx);
                     this.run_search(true, cx);
                 }
                 InputEvent::PressEnter { secondary, .. } => this.open_selected(*secondary, cx),
@@ -92,6 +100,8 @@ impl SearchTab {
             table,
             index,
             query: String::new(),
+            chips: Vec::new(),
+            menu_selected: 0,
             requested_sort: None,
             stale: true,
             search_task: None,
@@ -110,9 +120,10 @@ impl SearchTab {
         let mut tab = Self::new(index, window, cx);
         tab.table
             .update(cx, |t, _| t.delegate_mut().sort = seed.sort);
-        tab.input
-            .update(cx, |i, cx| i.set_value(seed.query.clone(), window, cx));
-        tab.query = seed.query;
+        let (chips, text) = chips::split(&seed.query);
+        tab.chips = chips;
+        tab.input.update(cx, |i, cx| i.set_value(text, window, cx));
+        tab.update_query(cx);
         tab.stale = true;
         tab
     }
@@ -122,6 +133,119 @@ impl SearchTab {
             query: self.query.clone(),
             sort: self.sort(cx),
         }
+    }
+
+    fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    /// What follows `/` when the `/` menu is open: the text ends in a word
+    /// that starts with `/` and names a filter, and the caret is at its end.
+    fn menu_typed(&self, cx: &App) -> Option<String> {
+        let input = self.input.read(cx);
+        let text = input.value();
+        let word = chips::last_word(&text);
+        let typed = word.strip_prefix('/')?;
+        (input.cursor() == text.len() && !chips::offered(typed).is_empty()).then(|| typed.to_string())
+    }
+
+    /// The filters the `/` menu offers and the highlighted one.
+    pub fn menu(&self, cx: &App) -> Option<(Vec<Kind>, usize)> {
+        let kinds = chips::offered(&self.menu_typed(cx)?);
+        let selected = self.menu_selected.min(kinds.len() - 1);
+        Some((kinds, selected))
+    }
+
+    /// The filter waiting for its value (the text ends in `ext:`).
+    pub fn waiting(&self, cx: &App) -> Option<Kind> {
+        chips::waiting(&self.text(cx))
+    }
+
+    pub fn menu_move(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some((kinds, selected)) = self.menu(cx) {
+            let n = kinds.len() as isize;
+            self.menu_selected = (selected as isize + delta).rem_euclid(n) as usize;
+            cx.notify();
+        }
+    }
+
+    /// The text with its last word replaced.
+    fn replace_last_word(&mut self, with: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        let keep = &text[..text.len() - chips::last_word(&text).len()];
+        let new = format!("{keep}{with}");
+        self.input.update(cx, |i, cx| i.set_value(new, window, cx));
+        self.update_query(cx);
+        self.run_search(true, cx);
+        cx.notify();
+    }
+
+    /// Picks a filter from the `/` menu: its prefix waits for the value.
+    pub fn pick(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu_selected = 0;
+        self.replace_last_word(kind.prefix(), window, cx);
+    }
+
+    /// Esc in the `/` menu: the `/` word goes away.
+    pub fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_last_word("", window, cx);
+    }
+
+    /// Enter after `ext:pdf`: the filter becomes a chip. False when the
+    /// last word is not a filter (Enter then opens the selected file).
+    pub fn chip_from_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let text = self.text(cx);
+        let Some(chip) = Chip::from_token(chips::last_word(&text)) else { return false };
+        // Every filter must hold, so a second extension would find nothing:
+        // it joins the first (pdf or docx) instead.
+        match self.chips.iter_mut().find(|c| c.kind == Kind::Ext && chip.kind == Kind::Ext) {
+            Some(ext) => {
+                ext.value.push(';');
+                ext.value.push_str(&chip.value);
+            }
+            None => self.chips.push(chip),
+        }
+        let rest = text[..text.len() - chips::last_word(&text).len()].trim_end().to_string();
+        let rest = if rest.is_empty() { rest } else { rest + " " };
+        self.input.update(cx, |i, cx| i.set_value(rest, window, cx));
+        self.update_query(cx);
+        self.run_search(true, cx);
+        cx.notify();
+        true
+    }
+
+    /// Backspace in an empty box: the last chip goes.
+    pub fn pop_chip(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.text(cx).is_empty() || self.chips.is_empty() {
+            return false;
+        }
+        self.chips.pop();
+        self.update_query(cx);
+        self.run_search(true, cx);
+        cx.notify();
+        true
+    }
+
+    pub fn remove_chip(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.chips.len() {
+            self.chips.remove(ix);
+            self.update_query(cx);
+            self.run_search(true, cx);
+            cx.notify();
+        }
+    }
+
+    /// The chips' words, then the text (without a `/` word being typed).
+    fn update_query(&mut self, cx: &App) {
+        let mut text = self.text(cx);
+        if self.menu_typed(cx).is_some() {
+            text.truncate(text.len() - chips::last_word(&text).len());
+        }
+        let mut parts: Vec<String> = self.chips.iter().map(Chip::token).collect();
+        if !text.trim().is_empty() {
+            parts.push(text.trim().to_string());
+        }
+        self.query = parts.join(" ");
     }
 
     /// Tab title: the query, or "All files" when empty.

@@ -26,6 +26,7 @@ Spotty keeps the **name of every file and folder on your drives** in memory and 
 - Results update as you type. Matching ignores case.
 - Separate words with spaces to find names that contain **all** of them, e.g. `report 2026 pdf`.
 - Spotty searches file and folder **names**, not their contents.
+- **Filters without the syntax**: type `/` in the search box for a menu of filters (extension, path, size, date modified, exclude). Pick one with the arrow keys and Enter, or click it; the box waits for the value with examples next to it. Press Enter and the filter becomes a **chip** in front of your text. A filter typed by hand (`ext:pdf`) becomes a chip on Enter too. Click a chip's × to remove it, or press Backspace in an empty box to remove the last one. A second extension chip joins the first (`pdf;docx`), since every filter must hold.
 
 | Write | Finds |
 |---|---|

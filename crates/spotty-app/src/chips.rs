@@ -1,0 +1,188 @@
+//! Filters as chips in the search box.
+//!
+//! Typing `/` opens a menu of filters (extension, path, size, date, exclude).
+//! Picking one writes its prefix (`ext:`) and waits, with a hint, for the
+//! value; Enter then turns `ext:pdf` into a chip that sits in front of the
+//! text. A filter typed by hand becomes a chip the same way. Backspace in an
+//! empty box removes the last chip. The search itself still sees one query:
+//! the chips' words followed by the text.
+
+use crate::i18n::t;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Ext,
+    Path,
+    Size,
+    Date,
+    Exclude,
+}
+
+pub const KINDS: [Kind; 5] = [Kind::Ext, Kind::Path, Kind::Size, Kind::Date, Kind::Exclude];
+
+impl Kind {
+    /// What is written in the query.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Kind::Ext => "ext:",
+            Kind::Path => "path:",
+            Kind::Size => "size:",
+            Kind::Date => "dm:",
+            Kind::Exclude => "-",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Ext => t().filter_ext,
+            Kind::Path => t().filter_path,
+            Kind::Size => t().filter_size,
+            Kind::Date => t().filter_date,
+            Kind::Exclude => t().filter_exclude,
+        }
+    }
+
+    /// Examples of values.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Kind::Ext => t().hint_ext,
+            Kind::Path => t().hint_path,
+            Kind::Size => t().hint_size,
+            Kind::Date => t().hint_date,
+            Kind::Exclude => t().hint_exclude,
+        }
+    }
+
+    /// Whether `/typed` picks this filter: by its name in the current
+    /// language or in English.
+    fn matches(self, typed: &str) -> bool {
+        let typed = typed.to_lowercase();
+        let english: &[&str] = match self {
+            Kind::Ext => &["ext", "extension", "type"],
+            Kind::Path => &["path", "folder"],
+            Kind::Size => &["size"],
+            Kind::Date => &["date", "dm", "modified"],
+            Kind::Exclude => &["exclude", "not", "-"],
+        };
+        typed.is_empty()
+            || self.label().to_lowercase().starts_with(&typed)
+            || english.iter().any(|e| e.starts_with(&typed))
+    }
+}
+
+/// The filters that `/typed` offers.
+pub fn offered(typed: &str) -> Vec<Kind> {
+    KINDS.into_iter().filter(|k| k.matches(typed)).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chip {
+    pub kind: Kind,
+    pub value: String,
+}
+
+impl Chip {
+    /// The words the query gets for this chip.
+    pub fn token(&self) -> String {
+        let value = if self.value.contains(char::is_whitespace) {
+            format!("\"{}\"", self.value)
+        } else {
+            self.value.clone()
+        };
+        format!("{}{value}", self.kind.prefix())
+    }
+
+    /// `ext:pdf`, `크기:>1mb`, `-temp`: a filter with a value, as a chip.
+    pub fn from_token(token: &str) -> Option<Chip> {
+        let lower = token.to_lowercase();
+        let kinds: [(&str, Kind); 8] = [
+            ("ext:", Kind::Ext),
+            ("path:", Kind::Path),
+            ("size:", Kind::Size),
+            ("크기:", Kind::Size),
+            ("dm:", Kind::Date),
+            ("modified:", Kind::Date),
+            ("날짜:", Kind::Date),
+            ("-", Kind::Exclude),
+        ];
+        let (prefix, kind) = kinds.into_iter().find(|(p, _)| lower.starts_with(p))?;
+        // The prefix is ASCII or the same length lowercased: cut the original.
+        let value = token[prefix.len()..].trim_matches('"').to_string();
+        // `-` alone, or `--x`: not a filter.
+        if value.is_empty() || (kind == Kind::Exclude && value.starts_with('-')) {
+            return None;
+        }
+        Some(Chip { kind, value })
+    }
+}
+
+/// Splits on whitespace outside quotes, keeping the quotes.
+pub fn words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for ch in text.chars() {
+        if ch == '"' {
+            quoted = !quoted;
+        }
+        if ch.is_whitespace() && !quoted {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// A saved query split back into chips and the text after them.
+pub fn split(query: &str) -> (Vec<Chip>, String) {
+    let mut chips = Vec::new();
+    let mut rest = Vec::new();
+    for word in words(query) {
+        match Chip::from_token(&word) {
+            Some(chip) if rest.is_empty() => chips.push(chip),
+            _ => rest.push(word),
+        }
+    }
+    (chips, rest.join(" "))
+}
+
+/// The word being typed at the end of the text ("" after a space).
+pub fn last_word(text: &str) -> &str {
+    text.rsplit(char::is_whitespace).next().unwrap_or("")
+}
+
+/// The filter waiting for its value: the text ends in its prefix.
+pub fn waiting(text: &str) -> Option<Kind> {
+    let word = last_word(text).to_lowercase();
+    KINDS.into_iter().find(|k| *k != Kind::Exclude && word == k.prefix())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_round_trip() {
+        let chip = Chip::from_token("path:\"Program Files\"").unwrap();
+        assert_eq!(chip, Chip { kind: Kind::Path, value: "Program Files".into() });
+        assert_eq!(chip.token(), "path:\"Program Files\"");
+        assert_eq!(Chip::from_token("크기:>1mb").unwrap().token(), "size:>1mb");
+        assert_eq!(Chip::from_token("-temp").unwrap().kind, Kind::Exclude);
+        assert_eq!(Chip::from_token("-"), None);
+        assert_eq!(Chip::from_token("ext:"), None);
+        assert_eq!(Chip::from_token("report"), None);
+
+        let (chips, rest) = split("ext:pdf path:\"My Docs\" report -old");
+        assert_eq!(chips.len(), 2);
+        assert_eq!(rest, "report -old", "chips come first; the rest stays text");
+        assert_eq!(last_word("report ext:"), "ext:");
+        assert_eq!(waiting("report ext:"), Some(Kind::Ext));
+        assert_eq!(waiting("report ext:p"), None);
+    }
+}
