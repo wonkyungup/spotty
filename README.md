@@ -52,6 +52,8 @@ Spotty keeps the **name of every file and folder on your drives** in memory and 
 
 For example `invoice ext:pdf path:downloads`, or `ext:mp4 size:>1gb dm:<2025` for big old videos.
 
+Names are matched as they are typed: on macOS, which often keeps Korean and accented names decomposed (`발` as ㅂ + ㅏ + ㄹ), Spotty composes them, so `dog발` finds a folder named so in Finder.
+
 Korean works too: `크기:>100mb`, `날짜:오늘`, `날짜:어제`, `날짜:7일`, `날짜:2주`, `날짜:3개월`, `날짜:1년`, `종류:사진`, `종류:문서`, `유형:폴더`. Dates are in local time.
 
 ### Results
@@ -67,12 +69,12 @@ Korean works too: `크기:>100mb`, `날짜:오늘`, `날짜:어제`, `날짜:7�
 - **Right-click**: the **native Windows context menu**, the same one Explorer shows (open with, copy, compress, menus added by installed apps, and so on), plus **Open file location** at the top. It works on several selected items at once.
 - On macOS, right-click shows a native menu with what Finder offers: **Open**, **Open With ▸** (the default app first), **Show in Finder**, **Get Info**, **Copy Path** and **Move to Trash**.
 - On macOS, ⌘ works wherever Ctrl is named below.
+- On macOS, the Spotty menu in the menu bar has **Hide Spotty**, **Hide Others**, **Show All** and **Quit Spotty**, in Spotty's language.
 - **Details pane**: a large icon, size, location, date modified and a **Properties** button. With several items selected, it shows how many and their total size.
 
 ### Tabs and windows
 - Each tab keeps its own search and sort order.
-- On Windows: **drag a tab off the tab bar** and it becomes a new window that follows the pointer.
-- **Drag a window by its tab onto another Spotty window's tab bar** and it joins that window as a tab. Keep holding the button to choose where it goes.
+- **Drag a tab off the tab bar** and it becomes a new window that follows the pointer.
 - Drag tabs within the tab bar to reorder them.
 
 ### Theme
@@ -80,7 +82,7 @@ Korean works too: `크기:>100mb`, `날짜:오늘`, `날짜:어제`, `날짜:7�
 
 ### Picking up where you left off
 - The theme, language, drives, window size and position, open tabs (with their searches and sort orders) and the details pane are restored on the next launch.
-- The window's place is saved the moment it closes (the X button, Alt+F4, or Ctrl+W on the last tab).
+- The window's place is saved the moment it closes (the X button, Alt+F4, or Ctrl+W on the last tab) and when Spotty quits (⌘Q, the tray or menu bar icon's **Quit**, the Dock), so a change made just before quitting is kept.
 - If the screen the window was on is gone, the window opens centred instead.
 
 ### Running in the background
@@ -110,6 +112,7 @@ Korean works too: `크기:>100mb`, `날짜:오늘`, `날짜:어제`, `날짜:7�
 | Enter | Open |
 | Ctrl+Enter | Open file location |
 | F5 | Search the current tab again |
+| ⌘Q · ⌘H · ⌥⌘H (macOS) | Quit Spotty · Hide it · Hide the other apps (also in the Spotty menu) |
 | The hotkey you pick (notification area or menu bar icon → Hotkey…) | Bring Spotty to the front from anywhere |
 
 ## Administrator rights and UAC
@@ -153,11 +156,11 @@ cargo build --release
 # The program: target\release\spotty.exe (Windows), target/release/spotty (macOS)
 ```
 
-On macOS, building needs the Xcode command line tools and the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
+On macOS, building needs the Xcode command line tools and the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`). To get an app that starts from Finder, Launchpad or the Dock like any other, build it with `scripts/bundle-mac.sh` (it makes `target/release/Spotty.app`; add `--install` to copy it to `/Applications`), then give **Spotty** Full Disk Access when it asks.
 
 To index only certain folders, pass them as arguments: `spotty.exe D:\Projects` (a copy started this way does not stay in the background).
 
-> The program is not code-signed yet, so Windows SmartScreen may warn you on first launch. On macOS it is not an app bundle yet: start it from a terminal, which then needs Full Disk Access.
+> The program is not code-signed yet, so Windows SmartScreen may warn you on first launch. On macOS, `Spotty.app` is signed ad hoc, not with a Developer ID; the bare `target/release/spotty` opens a Terminal window when double-clicked, so use the app.
 
 ## How it is built
 
@@ -168,7 +171,7 @@ To index only certain folders, pass them as arguments: `spotty.exe D:\Projects` 
 
 ## Roadmap
 
-- macOS: an app bundle, file icons, choosing volumes, dragging tabs between windows
+- macOS: file icons, choosing volumes
 - Release builds and code signing (a Homebrew tap for macOS)
 - Drives plugged in while Spotty runs: they appear in the drive button's list, but a drive that was searched and is unplugged is only dropped on the next start
 

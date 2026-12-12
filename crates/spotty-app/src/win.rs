@@ -523,8 +523,8 @@ pub fn reveal(paths: &[std::path::PathBuf]) {
 
 // ---- Moving windows with the pointer (tab tear-off) --------------------------
 
-use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, PostMessageW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
     WM_SYSCOMMAND,
@@ -562,22 +562,6 @@ pub fn begin_os_move(hwnd: HWND) {
     }
 }
 
-pub fn left_button_down() -> bool {
-    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 }
-}
-
-/// The pointer in a window's client coordinates (logical pixels).
-pub fn cursor_in(window: &gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
-    let hwnd = hwnd(window)?;
-    let mut pt = POINT::default();
-    unsafe {
-        GetCursorPos(&mut pt).ok()?;
-        ScreenToClient(hwnd, &mut pt).ok().ok()?;
-    }
-    let scale = window.scale_factor();
-    Some(gpui::point(gpui::px(pt.x as f32 / scale), gpui::px(pt.y as f32 / scale)))
-}
-
 /// Moves a window so its client area starts at `client` (screen, logical
 /// pixels), wherever its frame and title bar are.
 pub fn place_client(window: &gpui::Window, client: gpui::Point<gpui::Pixels>) {
@@ -595,12 +579,3 @@ pub fn place_client(window: &gpui::Window, client: gpui::Point<gpui::Pixels>) {
     }
 }
 
-/// Ends the move loop started by [`begin_os_move`] and hides the window: its
-/// tab has joined another window, which follows the pointer from here.
-pub fn end_os_move(hwnd: HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_HIDE);
-        let _ = ReleaseCapture();
-    }
-}

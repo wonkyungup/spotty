@@ -188,6 +188,10 @@ pub struct Text {
     pub mac_copy_path: &'static str,
     pub mac_trash: &'static str,
     pub mac_autostart: &'static str,
+    pub mac_hide: &'static str,
+    pub mac_hide_others: &'static str,
+    pub mac_show_all: &'static str,
+    pub mac_quit: &'static str,
     pub mac_hotkey_need_mod: &'static str,
 }
 
@@ -268,6 +272,10 @@ const KO: Text = Text {
     mac_copy_path: "경로 복사",
     mac_trash: "휴지통으로 이동",
     mac_autostart: "로그인 시 실행",
+    mac_hide: "Spotty 가리기",
+    mac_hide_others: "기타 가리기",
+    mac_show_all: "모두 보기",
+    mac_quit: "Spotty 종료",
     mac_hotkey_need_mod: "⌃, ⌥, ⌘ 중 하나와 함께 눌러 주세요.",
 };
 
@@ -348,6 +356,10 @@ const EN: Text = Text {
     mac_copy_path: "Copy Path",
     mac_trash: "Move to Trash",
     mac_autostart: "Open at Login",
+    mac_hide: "Hide Spotty",
+    mac_hide_others: "Hide Others",
+    mac_show_all: "Show All",
+    mac_quit: "Quit Spotty",
     mac_hotkey_need_mod: "Hold ⌃, ⌥ or ⌘ with it.",
 };
 
@@ -428,6 +440,10 @@ const JA: Text = Text {
     mac_copy_path: "パスをコピー",
     mac_trash: "ゴミ箱に入れる",
     mac_autostart: "ログイン時に開く",
+    mac_hide: "Spotty を隠す",
+    mac_hide_others: "ほかを隠す",
+    mac_show_all: "すべてを表示",
+    mac_quit: "Spotty を終了",
     mac_hotkey_need_mod: "⌃、⌥、⌘ のいずれかと一緒に押してください。",
 };
 
@@ -508,6 +524,10 @@ const ZH: Text = Text {
     mac_copy_path: "拷贝路径",
     mac_trash: "移到废纸篓",
     mac_autostart: "登录时打开",
+    mac_hide: "隐藏 Spotty",
+    mac_hide_others: "隐藏其他",
+    mac_show_all: "全部显示",
+    mac_quit: "退出 Spotty",
     mac_hotkey_need_mod: "请同时按住 ⌃、⌥ 或 ⌘。",
 };
 

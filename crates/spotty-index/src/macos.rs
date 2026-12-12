@@ -136,7 +136,7 @@ fn parse_entry(r: &[u8]) -> Option<Child> {
         let len = u32_at(r, at + 4)? as usize;
         let start = usize::try_from(at as i64 + offset as i64).ok()?;
         let bytes = r.get(start..start + len.saturating_sub(1))?;
-        name = Some(String::from_utf8_lossy(bytes).into_owned());
+        name = Some(composed(String::from_utf8_lossy(bytes).into_owned()));
         at += 8;
     }
     let mut kind = 0;
@@ -491,6 +491,8 @@ fn follow(rx: mpsc::Receiver<Vec<Event>>, excluded: Vec<PathBuf>, index: Arc<RwL
 /// data volume's own paths (`/System/Volumes/Data/Users`) turned into the
 /// ones the user sees (`/Users`), should FSEvents report those.
 fn user_path(reported: &str) -> PathBuf {
+    let reported = composed(reported.to_string());
+    let reported = reported.as_str();
     let trimmed = if reported.len() > 1 { reported.trim_end_matches('/') } else { reported };
     const DATA: &str = "/System/Volumes/Data/";
     if let Some(rest) = trimmed.strip_prefix(DATA) {
@@ -501,6 +503,19 @@ fn user_path(reported: &str) -> PathBuf {
         }
     }
     PathBuf::from(trimmed)
+}
+
+/// A name as typed (NFC): macOS often keeps names decomposed (NFD), with
+/// Korean syllables and accented letters in pieces (`발` as ㅂ + ㅏ + ㄹ),
+/// which a search for what was typed would never find. The disk finds a
+/// file by either form, so opening it by this name still works.
+pub(crate) fn composed(name: String) -> String {
+    use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
+    if name.is_ascii() || is_nfc_quick(name.chars()) == IsNormalized::Yes {
+        name
+    } else {
+        name.nfc().collect()
+    }
 }
 
 /// `/usr/share/firmlinks`: (`/Users`, `Users`) and the like, longest first.
@@ -524,19 +539,26 @@ mod tests {
     use super::*;
     use std::fs;
 
+    fn find_dir_composed(got: &[crate::walk::Child]) -> bool {
+        got.iter().any(|c| c.name == "dog발" && c.is_dir)
+    }
+
     #[test]
     fn reads_folders_like_std() {
         let tmp = std::env::temp_dir().join(format!("spotty-bulk-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(tmp.join("sub")).unwrap();
         fs::write(tmp.join("한글 파일.txt"), "12345").unwrap();
+        // Named decomposed, as Finder often leaves Korean names.
+        fs::create_dir(tmp.join("dog\u{1107}\u{1161}\u{11af}")).unwrap();
         std::os::unix::fs::symlink(tmp.join("sub"), tmp.join("link")).unwrap();
         for i in 0..3000 {
             fs::write(tmp.join(format!("f{i}")), "").unwrap();
         }
         let mut got = read_dir(&tmp).unwrap();
         got.sort_by(|a, b| a.name.cmp(&b.name));
-        assert_eq!(got.len(), 3003);
+        assert_eq!(got.len(), 3004);
+        assert!(find_dir_composed(&got), "read back composed, as typed");
         let find = |n: &str| got.iter().find(|c| c.name == n).unwrap();
         let f = find("한글 파일.txt");
         // A 5-byte file takes a block on disk.
@@ -557,6 +579,9 @@ mod tests {
     fn paths_as_the_user_sees_them() {
         assert_eq!(user_path("/Users/me/"), PathBuf::from("/Users/me"));
         assert_eq!(user_path("/"), PathBuf::from("/"));
+        // Decomposed (as macOS keeps many names) comes out composed.
+        assert_eq!(user_path("/Users/me/dog\u{1107}\u{1161}\u{11af}"), PathBuf::from("/Users/me/dog발"));
+        assert_eq!(composed("cafe\u{301}".into()), "café");
         assert_eq!(user_path("/System/Volumes/Data/Users/me/"), PathBuf::from("/Users/me"));
         assert_eq!(user_path("/System/Volumes/Data/usr/local/bin"), PathBuf::from("/usr/local/bin"));
         assert!(!os_build().is_empty());

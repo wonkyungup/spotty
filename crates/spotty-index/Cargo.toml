@@ -13,4 +13,5 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_Fil
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation-sys = "0.8"
+unicode-normalization = "0.1"
 libc = "0.2"

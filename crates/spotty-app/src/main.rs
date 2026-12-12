@@ -110,10 +110,8 @@ struct Spotty {
     /// Where the tab strip and each tab were last drawn (window coordinates).
     strip_bounds: Bounds<Pixels>,
     tab_bounds: Vec<Bounds<Pixels>>,
-    /// Watches for the end of an OS-driven window move (tab tear-off).
-    _move_watch: Option<Task<()>>,
-    /// Follows the pointer for a tab that arrived mid-drag from another window.
-    _track: Option<Task<()>>,
+    /// Carries this window along with the pointer (macOS, tab tear-off).
+    _carry: Option<Task<()>>,
     _poll_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -195,8 +193,7 @@ impl Spotty {
             drag: None,
             strip_bounds: Bounds::default(),
             tab_bounds: Vec::new(),
-            _move_watch: None,
-            _track: None,
+            _carry: None,
             _poll_task: poll_task,
             _subscriptions: Vec::new(),
         };
@@ -257,8 +254,7 @@ impl Spotty {
     }
 
     // ---- Dragging tabs: reorder along the strip; pulled off it, the tab
-    // becomes a window that follows the pointer (Windows moves it), and is
-    // merged into another window if released over that window's tabs.
+    // becomes a window of its own that follows the pointer until released.
 
     fn drag_move(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let in_strip = self.strip_contains(pos);
@@ -317,12 +313,15 @@ impl Spotty {
     fn tear_off(&mut self, ix: usize, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.drag = None;
         cx.notify();
-        if self.tabs.len() == 1 {
-            self.follow_pointer(window, cx);
-            return;
-        }
         // Where the pointer holds the tab, so the new window's tab sits there.
         let grab = self.tab_bounds.get(ix).map_or(point(px(20.), px(16.)), |b| pos - b.origin);
+        if self.tabs.len() == 1 {
+            // Held by its middle height, wherever the pointer was when it
+            // left the strip.
+            let at = point(grab.x, px(14.)) + self.tab_bounds.get(ix).map_or(point(px(6.), px(5.)), |b| b.origin);
+            self.follow_pointer(Some(at), window, cx);
+            return;
+        }
         let screen = window.bounds().origin + pos;
         // The first tab is drawn at (6, 5) in a window.
         let client = screen - grab - point(px(6.), px(5.));
@@ -347,8 +346,11 @@ impl Spotty {
                         .and_then(|(_, v)| v.upgrade());
                     #[cfg(windows)]
                     win::place_client(window, client);
+                    // The first tab is drawn at (6, 5); held by its middle
+                    // height, wherever the pointer was when it left the strip.
+                    let at = point(grab.x, px(14.)) + point(px(6.), px(5.));
                     if let Some(view) = view {
-                        view.update(cx, |v, cx| v.follow_pointer(window, cx));
+                        view.update(cx, |v, cx| v.follow_pointer(Some(at), window, cx));
                     }
                 })
                 .ok();
@@ -356,186 +358,34 @@ impl Spotty {
         .detach();
     }
 
-    /// Lets Windows move this window with the pointer until the button is
-    /// released, then merges it into a window whose tabs it was dropped on.
-    fn follow_pointer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The window follows the pointer until the button is released: handed
+    /// to Windows' own move loop, or on macOS moved under the pointer every
+    /// frame. `at`: where in the window the pointer holds it, if it is new
+    /// and still to be placed under it.
+    fn follow_pointer(&mut self, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(windows)]
         {
-            let Some(hwnd) = win::hwnd(window) else { return };
-            win::begin_os_move(hwnd);
-            self._move_watch = Some(cx.spawn_in(window, async move |this, cx| {
-                // Give the move loop a moment to start before watching the button.
-                cx.background_executor().timer(Duration::from_millis(100)).await;
-                while win::left_button_down() {
-                    cx.background_executor().timer(Duration::from_millis(16)).await;
-                    // Over another window's tabs: join them right away, like Chrome.
-                    let joined = this
-                        .update_in(cx, |this, window, cx| this.try_attach(window, cx))
-                        .unwrap_or(true);
-                    if joined {
-                        return;
-                    }
-                }
-                this.update_in(cx, |this, window, cx| this.dropped(window, cx)).ok();
-            }));
+            let _ = (at, cx);
+            if let Some(hwnd) = win::hwnd(window) {
+                win::begin_os_move(hwnd);
+            }
         }
-        #[cfg(not(windows))]
-        let _ = (window, cx);
-    }
-
-    /// While this window follows the pointer: if the pointer is over another
-    /// window's tabs, this window's tab joins them there, still held, and
-    /// this window goes away. True if it did.
-    fn try_attach(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        #[cfg(windows)]
+        #[cfg(target_os = "macos")]
         {
-            let Some((handle, view, local)) = self.strip_under_pointer(cx) else {
-                return false;
+            let carried = match at {
+                Some(at) => mac::Carried::at(window, at),
+                None => mac::Carried::here(window),
             };
-            let Some(hwnd) = win::hwnd(window) else { return false };
-            // Held at the same point of the tab as before.
-            let grab = win::cursor_in(window)
-                .zip(self.tab_bounds.first())
-                .map_or(px(20.), |(p, b)| (p.x - b.left()).clamp(px(0.), b.size.width));
-            let at = view
-                .read(cx)
-                .tab_bounds
-                .iter()
-                .position(|b| local.x < b.center().x)
-                .unwrap_or(usize::MAX);
-            let seeds: Vec<TabSeed> = self.tabs.iter().map(|t| t.read(cx).seed(cx)).collect();
-            win::end_os_move(hwnd);
-            cx.defer(move |cx| {
-                handle
-                    .update(cx, |_, window, cx| {
-                        window.activate_window();
-                        view.update(cx, |v, cx| {
-                            let at = at.min(v.tabs.len());
-                            for (i, seed) in seeds.into_iter().enumerate() {
-                                v.insert_tab(seed, at + i, window, cx);
-                            }
-                            v.drag = Some(TabDrag {
-                                ix: at,
-                                start: local,
-                                grab,
-                                x: local.x,
-                                active: true,
-                                outside: false,
-                            });
-                            v.track_pointer(window, cx);
-                            cx.notify();
-                        });
-                    })
-                    .ok();
-            });
-            window.remove_window();
-            true
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (window, cx);
-            false
-        }
-    }
-
-    /// Another window's tab strip under the pointer, with the pointer there.
-    #[cfg(windows)]
-    fn strip_under_pointer(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<(AnyWindowHandle, Entity<Spotty>, Point<Pixels>)> {
-        let me = cx.entity().downgrade();
-        let others: Vec<(AnyWindowHandle, WeakEntity<Spotty>)> = cx
-            .global::<Windows>()
-            .0
-            .iter()
-            .filter(|(_, v)| *v != me)
-            .cloned()
-            .collect();
-        others.into_iter().find_map(|(handle, view)| {
-            let view = view.upgrade()?;
-            let local = handle.update(cx, |_, w, _| win::cursor_in(w)).ok().flatten()?;
-            view.read(cx).strip_contains(local).then_some((handle, view, local))
-        })
-    }
-
-    /// A tab arrived here mid-drag (the button went down in another window):
-    /// follow the pointer by polling until the button is released.
-    fn track_pointer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(windows)]
-        {
-            self._track = Some(cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(Duration::from_millis(16)).await;
-                    let held = win::left_button_down();
-                    let going = this
-                        .update_in(cx, |this, window, cx| {
-                            if this.drag.is_none() {
-                                return false;
-                            }
-                            if !held {
-                                this.drag = None;
-                                cx.notify();
-                                return false;
-                            }
-                            if let Some(pos) = win::cursor_in(window) {
-                                this.drag_move(pos, window, cx);
-                            }
-                            true
-                        })
-                        .unwrap_or(false);
-                    if !going {
-                        break;
-                    }
+            let Some(carried) = carried else { return };
+            self._carry = Some(cx.spawn_in(window, async move |_, cx| {
+                while mac::left_button_down() {
+                    carried.step();
+                    cx.background_executor().timer(Duration::from_millis(8)).await;
                 }
             }));
         }
-        #[cfg(not(windows))]
-        let _ = (window, cx);
-    }
-
-    /// After a window was dragged by its tab: over another window's tabs, all
-    /// of this window's tabs move there and this window closes.
-    fn dropped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(windows)]
-        {
-            let me = cx.entity().downgrade();
-            let others: Vec<(AnyWindowHandle, WeakEntity<Spotty>)> = cx
-                .global::<Windows>()
-                .0
-                .iter()
-                .filter(|(_, v)| *v != me)
-                .cloned()
-                .collect();
-            let target = others.into_iter().find_map(|(handle, view)| {
-                let view = view.upgrade()?;
-                let local = handle.update(cx, |_, w, _| win::cursor_in(w)).ok().flatten()?;
-                view.read(cx).strip_contains(local).then_some((handle, view, local))
-            });
-            let Some((handle, view, local)) = target else { return };
-            let at = view
-                .read(cx)
-                .tab_bounds
-                .iter()
-                .position(|b| local.x < b.center().x)
-                .unwrap_or(usize::MAX);
-            let seeds: Vec<TabSeed> = self.tabs.iter().map(|t| t.read(cx).seed(cx)).collect();
-            cx.defer(move |cx| {
-                handle
-                    .update(cx, |_, window, cx| {
-                        view.update(cx, |v, cx| {
-                            for (i, seed) in seeds.into_iter().enumerate() {
-                                v.insert_tab(seed, at.saturating_add(i), window, cx);
-                            }
-                        });
-                        window.activate_window();
-                    })
-                    .ok();
-            });
-            window.remove_window();
-        }
-        #[cfg(not(windows))]
-        let _ = (window, cx);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let _ = (at, window, cx);
     }
 
     fn strip_contains(&self, pos: Point<Pixels>) -> bool {
@@ -1606,6 +1456,8 @@ fn switch_language(lang: Lang, cx: &mut App) {
                 .ok();
         }
         cx.refresh_windows();
+        #[cfg(target_os = "macos")]
+        app_menu::relabel(cx);
     });
 }
 
@@ -1798,8 +1650,17 @@ fn main() {
         });
     }
     app.run(move |cx| {
+            // Quitting (⌘Q, a menu, the tray, logging out): keep the window
+            // as it is now, not as it was at the last once-a-second save.
+            cx.on_app_quit(|cx| {
+                remember_front_window(cx);
+                async {}
+            })
+            .detach();
             #[cfg(target_os = "macos")]
             mac::set_app_icon();
+            #[cfg(target_os = "macos")]
+            app_menu::install(cx);
             gpui_component::init(cx);
             match settings::get().theme {
                 Theme::Dark => palette::apply(ThemeMode::Dark, None, cx),
@@ -1862,6 +1723,47 @@ fn main() {
     log("exit");
 }
 
+/// macOS: the app menu (Spotty ▸ Hide, Hide Others, Show All, Quit) and
+/// its keys. Without it ⌘Q does nothing. Quit ends Spotty, menu bar icon
+/// and all, as the menu bar icon's Quit does.
+#[cfg(target_os = "macos")]
+mod app_menu {
+    use gpui::{App, KeyBinding, Menu, MenuItem, actions};
+
+    use crate::i18n::t;
+
+    actions!(spotty, [Quit, Hide, HideOthers, ShowAll]);
+
+    pub fn install(cx: &mut App) {
+        cx.on_action(|_: &Quit, cx| crate::quit(cx));
+        cx.on_action(|_: &Hide, cx| cx.hide());
+        cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+        cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("alt-cmd-h", HideOthers, None),
+        ]);
+        relabel(cx);
+    }
+
+    /// In the current language.
+    pub fn relabel(cx: &mut App) {
+        let t = t();
+        cx.set_menus([Menu {
+            name: "Spotty".into(),
+            items: vec![
+                MenuItem::action(t.mac_hide, Hide),
+                MenuItem::action(t.mac_hide_others, HideOthers),
+                MenuItem::action(t.mac_show_all, ShowAll),
+                MenuItem::separator(),
+                MenuItem::action(t.mac_quit, Quit),
+            ],
+            disabled: false,
+        }]);
+    }
+}
+
 // The filter menu's icons, besides gpui-component's own set.
 gpui_kit_assets::icon_assets!(FilterIcons, [Shapes, FileType, FolderTree, CalendarDays]);
 
@@ -1898,6 +1800,16 @@ fn picked_drives() -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
     }
     #[cfg(not(windows))]
     None
+}
+
+/// Saves the window in front (or the latest one) for the next run.
+fn remember_front_window(cx: &mut App) {
+    let Some(windows) = cx.try_global::<Windows>().map(|w| w.0.clone()) else { return };
+    let active = cx.active_window();
+    let front = windows.iter().find(|(h, _)| Some(*h) == active).or(windows.last()).cloned();
+    let Some((handle, view)) = front else { return };
+    let Some(view) = view.upgrade() else { return };
+    handle.update(cx, |_, window, cx| view.read(cx).remember(window, cx)).ok();
 }
 
 fn quit(cx: &mut App) {

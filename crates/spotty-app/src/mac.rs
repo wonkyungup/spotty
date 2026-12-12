@@ -185,8 +185,62 @@ pub fn app_icon() -> Option<Retained<NSImage>> {
 /// Shows Spotty's icon in the Dock and the app switcher. An app bundle
 /// would carry it; started as a plain program, macOS shows a blank one.
 pub fn set_app_icon() {
+    // Bundled (Spotty.app), the bundle's own icon is shown.
+    if std::env::current_exe().is_ok_and(|e| e.ancestors().any(|p| p.extension().is_some_and(|x| x == "app"))) {
+        return;
+    }
     let Some(mtm) = MainThreadMarker::new() else { return };
     if let Some(icon) = app_icon() {
         unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&icon)) };
+    }
+}
+
+/// A window carried along by the pointer (a torn-off tab), at the same
+/// point under it, until the button is released.
+pub struct Carried {
+    window: Retained<objc2_app_kit::NSWindow>,
+    /// From the pointer to the window's top-left corner (AppKit points).
+    dx: f64,
+    dy: f64,
+}
+
+fn ns_window(window: &gpui::Window) -> Option<Retained<objc2_app_kit::NSWindow>> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let RawWindowHandle::AppKit(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
+    let view: &objc2_app_kit::NSView = unsafe { h.ns_view.cast().as_ref() };
+    view.window()
+}
+
+pub fn left_button_down() -> bool {
+    NSEvent::pressedMouseButtons() & 1 != 0
+}
+
+impl Carried {
+    /// The window as it is now under the pointer.
+    pub fn here(window: &gpui::Window) -> Option<Carried> {
+        let w = ns_window(window)?;
+        let frame = w.frame();
+        let mouse = NSEvent::mouseLocation();
+        Some(Carried { dx: mouse.x - frame.origin.x, dy: frame.origin.y + frame.size.height - mouse.y, window: w })
+    }
+
+    /// The window placed so the pointer is at `at` in its content (top-left
+    /// origin, logical pixels).
+    pub fn at(window: &gpui::Window, at: gpui::Point<gpui::Pixels>) -> Option<Carried> {
+        let w = ns_window(window)?;
+        let frame = w.frame();
+        let content = w.contentRectForFrameRect(frame);
+        let titlebar = frame.size.height - content.size.height;
+        let carried = Carried { dx: at.x.as_f32() as f64, dy: titlebar + at.y.as_f32() as f64, window: w };
+        carried.step();
+        carried.window.makeKeyAndOrderFront(None);
+        Some(carried)
+    }
+
+    /// Moves the window under the pointer.
+    pub fn step(&self) {
+        let mouse = NSEvent::mouseLocation();
+        let top_left = objc2_foundation::NSPoint::new(mouse.x - self.dx, mouse.y + self.dy);
+        self.window.setFrameTopLeftPoint(top_left);
     }
 }
