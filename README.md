@@ -6,7 +6,7 @@
 Spotty indexes the 1.6 million files on a typical C: drive in a few seconds, then filters them on every keystroke.
 
 - Platform: **Windows 10/11** (NTFS drives). macOS support is in progress.
-- License: [Apache-2.0](LICENSE)
+- License: [GPL-3.0-or-later](LICENSE)
 
 ---
 
@@ -161,4 +161,4 @@ To index only certain folders, pass them as arguments: `spotty.exe D:\Projects` 
 
 ## License
 
-[Apache License 2.0](LICENSE)
+[GNU General Public License v3.0 or later](LICENSE). You may use, change and share Spotty, also commercially, as long as what you distribute stays under the GPL with its source available.
