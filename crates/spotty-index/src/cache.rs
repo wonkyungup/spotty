@@ -223,6 +223,8 @@ pub(crate) fn load(path: &Path) -> io::Result<Index> {
         deleted: 0,
         ranks: Ranks { name, by_name, folder, exts, stale },
         volumes,
+        changes: Vec::new(),
+        change_seq: 0,
     };
     Ok(index)
 }

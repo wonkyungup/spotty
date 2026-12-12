@@ -9,7 +9,7 @@
 
 use rayon::prelude::*;
 
-use crate::{Entry, EntryId, Index, NO_PARENT};
+use crate::{Entry, EntryId, Index, NO_PARENT, SortKey};
 
 #[derive(Debug, PartialEq)]
 enum Filter {
@@ -180,6 +180,76 @@ fn same_ext(ext: &str, wanted: &str) -> bool {
 }
 
 impl Index {
+    /// Brings results up to date with what changed since change `since`
+    /// (see [`Index::change_seq`]): the changed entries are taken out and
+    /// those that still match put back in place, instead of searching and
+    /// sorting everything again. `results` came from [`Index::search`] with
+    /// `query`, then [`Index::sort`] with `sort` if any. False when that
+    /// cannot be done (too much changed, or the query looks at paths, which
+    /// a renamed folder changes for everything in it): search again.
+    pub fn update_results(
+        &self,
+        results: &mut Vec<EntryId>,
+        query: &str,
+        sort: Option<(SortKey, bool)>,
+        since: u64,
+    ) -> bool {
+        let Some(changed) = self.changed_since(since) else { return false };
+        let query = Query::parse(query);
+        if changed.len() > 50_000 || query.needs_paths() {
+            return false;
+        }
+        if changed.is_empty() {
+            return true;
+        }
+        // Out: every changed entry (one bit per entry).
+        let mut touched = vec![0u64; self.entries.len().div_ceil(64)];
+        for &id in changed {
+            touched[id as usize / 64] |= 1 << (id % 64);
+        }
+        let is_touched = |id: EntryId| touched[id as usize / 64] & (1 << (id % 64)) != 0;
+        results.retain(|&id| !is_touched(id));
+
+        // In: those that match, in result order. Ties go by id, as in a full
+        // search and sort.
+        let rank = |id: EntryId| -> (u128, EntryId) {
+            match sort {
+                Some((key, _)) => (self.sort_key(id, key), id),
+                None => ((!self.is_dir(id)) as u128, id),
+            }
+        };
+        let descending = matches!(sort, Some((_, true)));
+        let before = |a: (u128, EntryId), b: (u128, EntryId)| if descending { a > b } else { a < b };
+        let mut fresh: Vec<EntryId> = changed.to_vec();
+        fresh.sort_unstable();
+        fresh.dedup();
+        // Each new entry ranked once: one that is not in the sort orders yet
+        // is placed by comparing names.
+        let mut fresh: Vec<(u128, EntryId)> = fresh
+            .into_iter()
+            .filter(|&id| {
+                let e = &self.entries[id as usize];
+                e.parent != NO_PARENT && !e.deleted() && query.terms.iter().all(|t| t.matches(self, e, None))
+            })
+            .map(rank)
+            .collect();
+        if fresh.is_empty() {
+            return true;
+        }
+        fresh.sort_unstable_by(|&a, &b| if descending { b.cmp(&a) } else { a.cmp(&b) });
+        let mut merged = Vec::with_capacity(results.len() + fresh.len());
+        let mut from = 0;
+        for (key, id) in fresh {
+            let at = from + results[from..].partition_point(|&o| before(rank(o), (key, id)));
+            merged.extend_from_slice(&results[from..at]);
+            merged.push(id);
+            from = at;
+        }
+        merged.extend_from_slice(&results[from..]);
+        *results = merged;
+        true
+    }
+
     /// Ids of every entry that matches `query` (see the module docs for
     /// what it may hold); every entry when it is empty. Folders first, then
     /// files, each in scan order.

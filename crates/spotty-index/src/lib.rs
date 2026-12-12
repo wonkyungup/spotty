@@ -146,6 +146,10 @@ pub struct Index {
     deleted: usize,
     /// Precomputed sort orders.
     ranks: Ranks,
+    /// Entries the change journal touched, newest last: the last
+    /// `changes.len()` of `change_seq` changes (see [`Index::update_results`]).
+    changes: Vec<EntryId>,
+    change_seq: u64,
     /// The NTFS drives read through their MFT, whose change journals are followed.
     #[cfg(windows)]
     volumes: Vec<Volume>,
@@ -234,6 +238,36 @@ impl Index {
             mb((r.name.capacity() + r.by_name.capacity() + r.folder.capacity()) * 4),
             mb(records),
         )
+    }
+
+    /// Counts changes so far; results remember it to be updated later.
+    pub fn change_seq(&self) -> u64 {
+        self.change_seq
+    }
+
+    /// Notes an entry added, deleted, renamed or resized after the scan.
+    fn note_changed(&mut self, id: EntryId) {
+        const KEEP: usize = 100_000;
+        if self.changes.len() >= KEEP {
+            self.changes.drain(..KEEP / 2);
+        }
+        self.changes.push(id);
+        self.change_seq += 1;
+    }
+
+    /// Entries were added without being noted (a drive scanned while the
+    /// saved ones were shown): results from before must be searched again.
+    fn forget_changes(&mut self) {
+        self.changes.clear();
+        self.change_seq += 1;
+    }
+
+    /// Entries changed since `seq`; None when no longer known.
+    fn changed_since(&self, seq: u64) -> Option<&[EntryId]> {
+        let start = self.change_seq - self.changes.len() as u64;
+        (start..=self.change_seq)
+            .contains(&seq)
+            .then(|| &self.changes[(seq - start) as usize..])
     }
 
     /// Gives back the room left over from growing while scanning.
@@ -529,7 +563,13 @@ fn start_scan(
                 }
                 scan_root(&root, &excluded, &index, &p);
             }
-            write_index(&index).shrink_to_fit();
+            {
+                let mut idx = write_index(&index);
+                idx.shrink_to_fit();
+                if shown {
+                    idx.forget_changes();
+                }
+            }
             // Sort orders for the whole index, before anything is shown.
             rebuild_ranks(&index);
             log(&format!("index: {}", index.read().unwrap().memory_report()));
@@ -883,6 +923,80 @@ mod tests {
 }
 
 #[cfg(test)]
+mod live {
+    use super::*;
+
+    /// 200 files in C:\ and C:\Docs, sort orders built.
+    fn sample() -> (Index, EntryId) {
+        let mut idx = Index::default();
+        let root = idx.push("C:\\", NO_PARENT, true, 0, 0);
+        let docs = idx.push("Docs", root, true, 0, 5);
+        for i in 0..200u64 {
+            let name = format!("{}file{i}.{}", ["", "Big", "ä"][i as usize % 3], ["txt", "PDF"][i as usize % 2]);
+            idx.push(&name, if i % 2 == 0 { root } else { docs }, false, (i * 37) % 101, (i * 13 % 50) as i64);
+        }
+        idx.ranks = Ranks::build(&idx);
+        (idx, docs)
+    }
+
+    fn full(idx: &Index, q: &str, sort: Option<(SortKey, bool)>) -> Vec<EntryId> {
+        let mut hits = idx.search(q);
+        if let Some((key, descending)) = sort {
+            idx.sort(&mut hits, key, descending);
+        }
+        hits
+    }
+
+    /// Results updated with the changes match a new search and sort.
+    #[test]
+    fn updated_results_match_a_new_search() {
+        let sorts = [
+            None,
+            Some((SortKey::Name, false)),
+            Some((SortKey::Name, true)),
+            Some((SortKey::Size, true)),
+            Some((SortKey::Modified, false)),
+            Some((SortKey::Kind, false)),
+            Some((SortKey::Path, true)),
+        ];
+        for q in ["", "file1", "BIG", "ext:pdf -ä"] {
+            for sort in sorts {
+                let (mut idx, docs) = sample();
+                let since = idx.change_seq();
+                let mut results = full(&idx, q, sort);
+                // Added, deleted, renamed, resized.
+                let added = idx.push("Big new file1.PDF", docs, false, 55, 7);
+                idx.note_changed(added);
+                idx.mark_deleted(5);
+                idx.note_changed(5);
+                idx.rename(8, "aaa file1 renamed.txt", docs);
+                idx.note_changed(8);
+                idx.set_meta(9, 100, 49);
+                idx.note_changed(9);
+                assert!(idx.update_results(&mut results, q, sort, since));
+                assert_eq!(results, full(&idx, q, sort), "{q:?} {sort:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn searches_again_when_it_cannot_follow() {
+        let (mut idx, docs) = sample();
+        // Paths: a renamed folder changes them for everything in it.
+        let since = idx.change_seq();
+        let mut r = idx.search("path:docs");
+        let added = idx.push("x", docs, false, 1, 1);
+        idx.note_changed(added);
+        assert!(!idx.update_results(&mut r, "path:docs", None, since));
+        // Entries added without being noted.
+        let since = idx.change_seq();
+        let mut r = idx.search("");
+        idx.forget_changes();
+        assert!(!idx.update_results(&mut r, "", None, since));
+    }
+}
+
+#[cfg(test)]
 mod bench {
     use super::*;
     use std::time::Instant;
@@ -921,6 +1035,23 @@ mod bench {
             let n = idx.search(q).len();
             println!("search {q:?} ({n}): {:?}", t.elapsed());
         }
+        // A live refresh: 2,000 files changed, results sorted by size.
+        let mut base = all.clone();
+        idx.sort(&mut base, SortKey::Size, true);
+        let since = idx.change_seq();
+        for i in 0..2000u32 {
+            let id = idx.push(&format!("new{i}.txt"), 0, false, i as u64, 1);
+            idx.note_changed(id);
+            idx.note_changed(i * 700 + 1);
+        }
+        let t = Instant::now();
+        let mut hits = idx.search("");
+        idx.sort(&mut hits, SortKey::Size, true);
+        println!("refresh by searching again: {:?}", t.elapsed());
+        let t = Instant::now();
+        assert!(idx.update_results(&mut base, "", Some((SortKey::Size, true)), since));
+        println!("refresh with the changes: {:?}", t.elapsed());
+        assert_eq!(base, hits);
         for key in [SortKey::Name, SortKey::Path, SortKey::Modified, SortKey::Kind, SortKey::Size] {
             let mut ids = all.clone();
             let t = Instant::now();

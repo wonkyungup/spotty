@@ -35,7 +35,19 @@ pub struct SearchTab {
     /// A search is running; live refreshes wait for it instead of
     /// replacing it (on a slow machine they would never finish).
     searching: bool,
+    /// The index's change count the results are up to date with, so live
+    /// updates apply only what changed since; None: search again.
+    results_seq: Option<u64>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Every entry matching `query`, sorted.
+fn search(idx: &Index, query: &str, sort: Option<(SortKey, bool)>) -> Vec<EntryId> {
+    let mut hits = idx.search(query);
+    if let Some((key, descending)) = sort {
+        idx.sort(&mut hits, key, descending);
+    }
+    hits
 }
 
 impl SearchTab {
@@ -84,6 +96,7 @@ impl SearchTab {
             stale: true,
             search_task: None,
             searching: false,
+            results_seq: None,
             _subscriptions: subscriptions,
         }
     }
@@ -137,11 +150,40 @@ impl SearchTab {
 
     /// Searches in the background. `fresh`: the query changed, so jump to the
     /// top; otherwise keep the selected entry selected.
-    /// For live updates: searches again unless a search is still running.
+    /// For live updates: puts what changed into the results (a full search
+    /// of every file only when that cannot be done), unless a search is
+    /// still running.
     pub fn refresh_live(&mut self, cx: &mut Context<Self>) {
-        if !self.searching {
-            self.run_search(false, cx);
+        if self.searching {
+            return;
         }
+        let sort = self.sort(cx);
+        let Some(since) = self.results_seq.filter(|_| sort == self.requested_sort) else {
+            self.run_search(false, cx);
+            return;
+        };
+        self.searching = true;
+        let query = self.query.clone();
+        let index = self.index.clone();
+        let results = self.table.read(cx).delegate().results.clone();
+        let update = cx.background_spawn(async move {
+            let idx = index.read().unwrap();
+            let seq = idx.change_seq();
+            let mut hits = (*results).clone();
+            if !idx.update_results(&mut hits, &query, sort, since) {
+                hits = search(&idx, &query, sort);
+            }
+            (hits, seq)
+        });
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            let (hits, seq) = update.await;
+            this.update(cx, |this, cx| {
+                this.searching = false;
+                this.results_seq = Some(seq);
+                this.set_results(hits, false, cx);
+            })
+            .ok();
+        }));
     }
 
     pub fn run_search(&mut self, fresh: bool, cx: &mut Context<Self>) {
@@ -153,17 +195,14 @@ impl SearchTab {
         self.requested_sort = sort;
         let search = cx.background_spawn(async move {
             let idx = index.read().unwrap();
-            let mut hits = idx.search(&query);
-            if let Some((key, descending)) = sort {
-                idx.sort(&mut hits, key, descending);
-            }
-            hits
+            (search(&idx, &query, sort), idx.change_seq())
         });
         // Replacing the task drops (cancels) a search the user typed past.
         self.search_task = Some(cx.spawn(async move |this, cx| {
-            let hits = search.await;
+            let (hits, seq) = search.await;
             this.update(cx, |this, cx| {
                 this.searching = false;
+                this.results_seq = Some(seq);
                 this.set_results(hits, fresh, cx);
             })
             .ok();
@@ -216,6 +255,7 @@ impl SearchTab {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.search_task = None;
         self.searching = false;
+        self.results_seq = None;
         self.stale = true;
         self.table.update(cx, |t, cx| {
             let d = t.delegate_mut();

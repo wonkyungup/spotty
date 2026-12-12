@@ -143,7 +143,7 @@ impl Index {
         self.ranks.exts.partition_point(|e| **e < *ext) as u32
     }
 
-    fn sort_key(&self, id: EntryId, key: SortKey) -> u128 {
+    pub(crate) fn sort_key(&self, id: EntryId, key: SortKey) -> u128 {
         let e = &self.entries[id as usize];
         let name = self.name_key(id) as u128;
         match key {

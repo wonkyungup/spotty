@@ -701,6 +701,7 @@ fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>, slot: usiz
         match op {
             Op::Delete { id, record } => {
                 idx.mark_deleted(id);
+                idx.note_changed(id);
                 idx.volumes[slot].record_ids[record as usize] = NO_PARENT;
             }
             Op::Update { id, rename, .. } => {
@@ -708,10 +709,12 @@ fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>, slot: usiz
                     idx.rename(id, &name, parent);
                 }
                 idx.set_meta(id, size, modified);
+                idx.note_changed(id);
             }
             Op::Create { record, parent, name, is_dir, .. } => {
                 let size = if is_dir { 0 } else { size };
                 let id = idx.push(&name, parent, is_dir, size, modified);
+                idx.note_changed(id);
                 let ids = &mut idx.volumes[slot].record_ids;
                 let at = record as usize;
                 if at >= ids.len() {
