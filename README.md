@@ -1,4 +1,6 @@
-# Spotty 🐶
+<p align="center"><img src="crates/spotty-app/assets/spotty.svg" width="128" height="128" alt="Spotty icon"></p>
+
+<h1 align="center">Spotty</h1>
 
 **Find any file on your drives by name, as fast as you can type.**
 Spotty indexes the 1.6 million files on a typical C: drive in a few seconds, then filters them on every keystroke.
