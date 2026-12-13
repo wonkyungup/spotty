@@ -163,9 +163,11 @@ Download from [Releases](https://github.com/wonkyungup/spotty/releases):
 
 | File | For |
 |---|---|
-| `Spotty-Setup-<version>.exe` | **Windows, installed.** One UAC prompt while installing; Spotty then starts as administrator without one. Removed from Settings → Apps, which also takes away its scheduled task and asks whether to delete its settings. |
+| `Spotty-Setup-<version>-x64.exe` | **Windows, installed.** One UAC prompt while installing; Spotty then starts as administrator without one. Removed from Settings → Apps, which also takes away its scheduled task and asks whether to delete its settings. |
 | `Spotty-<version>-windows-x64.zip` | Windows, portable: `spotty.exe` alone, run from anywhere. |
-| `Spotty-<version>.dmg` | macOS 11 or newer, Apple silicon and Intel. Open it and drag **Spotty** onto **Applications**; see the [macOS guide](docs/macos.md) for the first launch. |
+| `Spotty-Setup-<version>-arm64.exe`, `Spotty-<version>-windows-arm64.zip` | The same for Windows on ARM (Snapdragon and other ARM PCs). |
+| `Spotty-<version>-macos-apple-silicon.dmg` | macOS 11 or newer on M1 or later. Open it and drag **Spotty** onto **Applications**; see the [macOS guide](docs/macos.md) for the first launch. |
+| `Spotty-<version>-macos-intel.dmg` | The same for Intel Macs. (Apple menu → About This Mac shows which chip a Mac has.) |
 
 Or build from source:
 
@@ -177,7 +179,7 @@ cargo build --release
 # The program: target\release\spotty.exe (Windows), target/release/spotty (macOS)
 ```
 
-On macOS, see the [macOS guide](docs/macos.md) for installing and the first launch. Building needs the Xcode command line tools and the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`). To get an app that starts from Finder, Launchpad or the Dock like any other, build it with `scripts/bundle-mac.sh` (it makes `target/release/Spotty.app`; add `--install` to copy it to `/Applications`, `--universal` for one app that runs on Apple silicon and Intel, `--dmg` for a disk image), then give **Spotty** Full Disk Access when it asks.
+On macOS, see the [macOS guide](docs/macos.md) for installing and the first launch. Building needs the Xcode command line tools and the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`). To get an app that starts from Finder, Launchpad or the Dock like any other, build it with `scripts/bundle-mac.sh` (it makes `target/release/Spotty.app`; add `--install` to copy it to `/Applications`, `--arch apple-silicon` or `--arch intel` to build for one chip, `--universal` for one app that runs on both, `--dmg` for a disk image), then give **Spotty** Full Disk Access when it asks.
 
 To index only certain folders, pass them as arguments: `spotty.exe D:\Projects` (a copy started this way does not stay in the background).
 

@@ -2,7 +2,9 @@
 ;
 ; Build from the repository root after `cargo build --release`:
 ;   iscc /DAppVersion=1.0.0 installer\spotty.iss
-; The installer lands in target\installer\Spotty-Setup-<version>.exe.
+; The installer lands in target\installer\Spotty-Setup-<version>-x64.exe. For
+; ARM64, build with --target aarch64-pc-windows-msvc and pass
+;   /DArch=arm64 /DSourceExe=..\target\aarch64-pc-windows-msvc\release\spotty.exe
 ;
 ; It installs for all users under Program Files (one UAC prompt), and sets up
 ; the scheduled task that starts Spotty as administrator, so the first start
@@ -11,6 +13,9 @@
 
 #ifndef AppVersion
   #define AppVersion "1.0.0"
+#endif
+#ifndef Arch
+  #define Arch "x64"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\target\release\spotty.exe"
@@ -31,14 +36,20 @@ DefaultDirName={autopf}\Spotty
 DefaultGroupName=Spotty
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
+; x64compatible also lets it run on ARM64 Windows, emulated.
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 MinVersion=10.0
 SetupIconFile=..\crates\spotty-app\assets\spotty.ico
 UninstallDisplayIcon={app}\spotty.exe
 UninstallDisplayName=Spotty
 OutputDir=..\target\installer
-OutputBaseFilename=Spotty-Setup-{#AppVersion}
+OutputBaseFilename=Spotty-Setup-{#AppVersion}-{#Arch}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

@@ -7,7 +7,7 @@ Spotty is not signed with an Apple Developer ID yet, so macOS asks you to confir
 
 ## 1. Install
 
-**From a release:** download `Spotty-<version>.dmg` from the [Releases page](https://github.com/wonkyungup/spotty/releases), open it, and drag **Spotty** onto the **Applications** folder next to it. Then eject the disk image.
+**From a release:** download `Spotty-<version>-macos-apple-silicon.dmg` (M1 or later) or `Spotty-<version>-macos-intel.dmg` (Intel; Apple menu → About This Mac shows the chip) from the [Releases page](https://github.com/wonkyungup/spotty/releases), open it, and drag **Spotty** onto the **Applications** folder next to it. Then eject the disk image.
 
 **From source:**
 

@@ -1,9 +1,12 @@
 # Builds Spotty for Windows and macOS.
 #
 # Pushing a tag like v1.0.0 publishes a GitHub release with:
-#   Spotty-Setup-<version>.exe        Windows installer
-#   Spotty-<version>-windows-x64.zip  Windows, portable (spotty.exe alone)
-#   Spotty-<version>.dmg              macOS app, Apple silicon and Intel
+#   Spotty-Setup-<version>-x64.exe             Windows installer, Intel and AMD
+#   Spotty-Setup-<version>-arm64.exe           Windows installer, ARM (Snapdragon)
+#   Spotty-<version>-windows-x64.zip           Windows, portable (spotty.exe alone)
+#   Spotty-<version>-windows-arm64.zip         the same, ARM
+#   Spotty-<version>-macos-apple-silicon.dmg   macOS app, M1 and later
+#   Spotty-<version>-macos-intel.dmg           macOS app, Intel Macs
 # Run by hand (Actions -> Release -> Run workflow), it only builds: the files
 # are attached to the run, and nothing is published.
 name: Release
@@ -39,19 +42,31 @@ jobs:
   windows:
     needs: version
     runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      EXE: target\${{ matrix.target }}\release\spotty.exe
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
       - name: Build
-        run: cargo build --release --locked -p spotty-app
+        run: cargo build --release --locked -p spotty-app --target ${{ matrix.target }}
       - name: Portable zip
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path target\release\spotty.exe, LICENSE -DestinationPath "dist\Spotty-$env:VERSION-windows-x64.zip"
+          Compress-Archive -Path $env:EXE, LICENSE -DestinationPath "dist\Spotty-$env:VERSION-windows-${{ matrix.arch }}.zip"
       - name: Installer
         shell: pwsh
         run: |
@@ -60,39 +75,50 @@ jobs:
           }
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-          & $iscc /Q "/DAppVersion=$env:VERSION" installer\spotty.iss
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/DArch=${{ matrix.arch }}" "/DSourceExe=..\$env:EXE" installer\spotty.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item "target\installer\Spotty-Setup-$env:VERSION.exe" dist\
+          Copy-Item "target\installer\Spotty-Setup-$env:VERSION-${{ matrix.arch }}.exe" dist\
       - uses: actions/upload-artifact@v7
         with:
-          name: windows
+          name: windows-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
 
   macos:
     needs: version
     runs-on: macos-latest
+    strategy:
+      matrix:
+        include:
+          - arch: apple-silicon
+            target: aarch64-apple-darwin
+            lipo: arm64
+          - arch: intel
+            target: x86_64-apple-darwin
+            lipo: x86_64
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin, x86_64-apple-darwin
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.arch }}
       - name: Metal toolchain
         # gpui compiles its shaders with it; newer Xcode leaves it out.
         run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
-      - name: Build Spotty.app and its disk image (Apple silicon and Intel)
-        run: sh scripts/bundle-mac.sh --universal --dmg
+      - name: Build Spotty.app and its disk image (${{ matrix.arch }})
+        run: sh scripts/bundle-mac.sh --arch ${{ matrix.arch }} --dmg
       - name: Collect
         run: |
-          lipo -archs target/release/Spotty.app/Contents/MacOS/Spotty
+          test "$(lipo -archs target/release/Spotty.app/Contents/MacOS/Spotty)" = "${{ matrix.lipo }}"
           mkdir -p dist
-          cp "target/release/Spotty-$VERSION.dmg" dist/
+          cp "target/release/Spotty-$VERSION-macos-${{ matrix.arch }}.dmg" dist/
       - uses: actions/upload-artifact@v7
         with:
-          name: macos
+          name: macos-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
 
