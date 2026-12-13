@@ -615,6 +615,22 @@ fn parse_usn_records(mut b: &[u8]) -> Vec<Change> {
 }
 
 fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>, slot: usize) {
+    // Each run is matched against the index as it was before the run, so a
+    // run must not touch a record twice (a file deleted and its record
+    // reused at once) nor put something in a folder made earlier in it.
+    let mut rest = changes;
+    while !rest.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        let end = rest
+            .iter()
+            .position(|c| seen.contains(&c.parent) || !seen.insert(c.record))
+            .unwrap_or(rest.len());
+        apply_run(&rest[..end], usn, index, slot);
+        rest = &rest[end..];
+    }
+}
+
+fn apply_run(changes: &[Change], usn: i64, index: &RwLock<Index>, slot: usize) {
     // 1. Match changes against the index (read lock).
     let ops: Vec<Op> = {
         let idx = index.read().unwrap();
@@ -716,5 +732,113 @@ fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>, slot: usiz
                 ids[at] = id;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, RwLock};
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::System::Ioctl::USN_REASON_FILE_CREATE;
+
+    use super::{Change, USN_REASON_FILE_DELETE, apply_changes};
+    use crate::{Index, NO_PARENT, ScanProgress, SortKey, Volume, cache};
+
+    fn change(record: u64, parent: u64, reason: u32, is_dir: bool, name: &str) -> Change {
+        Change { record, parent, reason, is_dir, name: name.into() }
+    }
+
+    /// Changes read in one go are applied in order, even when a record is
+    /// deleted and reused at once, or a file lands in a folder just made.
+    #[test]
+    fn one_batch_in_order() {
+        let mut idx = Index::default();
+        let root = idx.add(r"Q:\", NO_PARENT, true, 0, 0);
+        let temp = idx.add("Temp", root, true, 0, 0);
+        idx.add("old.bin", temp, false, 0, 0);
+        let mut record_ids = vec![NO_PARENT; 300];
+        record_ids[5] = root;
+        record_ids[100] = temp;
+        record_ids[200] = 2;
+        idx.volumes.push(Volume { letter: 'Q', root, record_ids, journal: (1, 0) });
+        let index = RwLock::new(idx);
+        let created = USN_REASON_FILE_CREATE;
+        apply_changes(
+            &[
+                change(200, 100, USN_REASON_FILE_DELETE, false, "old.bin"),
+                change(200, 100, created, false, "new.txt"),
+                change(250, 100, created, true, "made"),
+                change(251, 250, created, false, "inside.txt"),
+            ],
+            1,
+            &index,
+            0,
+        );
+        let idx = index.read().unwrap();
+        assert!(idx.search("old.bin").is_empty());
+        assert_eq!(idx.search("new.txt").len(), 1);
+        let inside = idx.search("inside.txt");
+        assert_eq!(inside.len(), 1);
+        assert_eq!(idx.path(inside[0]), std::path::Path::new(r"Q:\Temp\made\inside.txt"));
+    }
+
+    /// The figures in the README, on this machine's system drive. Needs an
+    /// administrator prompt (the MFT and the change journal):
+    /// `cargo test --release -p spotty-index whole_drive -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn whole_drive() {
+        let (roots, _) = crate::default_roots();
+        let root = &roots[0];
+        let index = Arc::new(RwLock::new(Index::default()));
+        let progress = Arc::new(ScanProgress::default());
+        let t = Instant::now();
+        super::scan_volume(root, &index, &progress).expect("reading the MFT needs administrator rights");
+        println!("MFT: {:?}, {} entries", t.elapsed(), index.read().unwrap().len());
+        let t = Instant::now();
+        crate::rebuild_ranks(&index);
+        println!("ranks: {:?}", t.elapsed());
+        println!("{}", index.read().unwrap().memory_report());
+        {
+            let idx = index.read().unwrap();
+            for q in ["", "report", "dog발", "*.dll", "ext:pdf", "size:>1gb", "pdf | hwp", "path:windows type:folder"] {
+                let t = Instant::now();
+                let mut hits = idx.search(q);
+                let found = t.elapsed();
+                let t = Instant::now();
+                idx.sort(&mut hits, SortKey::Size, true);
+                println!("search {q:?}: {found:?}, {} hits, sorted by size in {:?}", hits.len(), t.elapsed());
+            }
+        }
+        let file = std::env::temp_dir().join("spotty-whole-drive.bin");
+        let t = Instant::now();
+        cache::save(&index.read().unwrap(), &file).unwrap();
+        println!("save: {:?} ({} MB)", t.elapsed(), fs::metadata(&file).unwrap().len() >> 20);
+        let t = Instant::now();
+        let loaded = cache::load(&file).unwrap();
+        println!("load: {:?} ({} entries)", t.elapsed(), loaded.len());
+        fs::remove_file(&file).ok();
+
+        // A new file showing up through the change journal.
+        let name = format!("spotty-live-{}.txt", std::process::id());
+        let path = std::env::temp_dir().join(&name);
+        let t = Instant::now();
+        fs::write(&path, "x").unwrap();
+        while index.read().unwrap().search(&name).is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(10), "the new file never showed up");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        println!("new file found: {:?}", t.elapsed());
+        fs::remove_file(&path).ok();
+        progress.epoch.fetch_add(1, Ordering::SeqCst);
+
+        // Without administrator rights: folders read one by one.
+        let walked = RwLock::new(Index::default());
+        let t = Instant::now();
+        crate::walk::scan_root(root, &[], &walked, &ScanProgress::default());
+        println!("folder walk: {:?}, {} entries", t.elapsed(), walked.read().unwrap().len());
     }
 }
