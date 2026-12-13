@@ -462,10 +462,13 @@ mod tests {
 
     #[test]
     fn tidy_drops_what_is_covered() {
-        let c = |p: &str, deep| Changed { path: PathBuf::from(p), deep };
+        // "/a" is not absolute on Windows: start from a root that is.
+        let root = PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" });
+        let p = |p: &str| root.join(p.trim_start_matches('/'));
+        let c = |s: &str, deep| Changed { path: p(s), deep };
         let got = tidy(
             vec![c("/a/b", false), c("/a", true), c("/a/b/c", true), c("/ab", false), c("/x", false), c("/x", true), c("/skip/y", false)],
-            &[PathBuf::from("/skip")],
+            &[p("/skip")],
         );
         assert_eq!(got, [c("/a", true), c("/ab", false), c("/x", true)]);
     }

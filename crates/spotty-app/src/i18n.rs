@@ -102,8 +102,9 @@ fn system_locale() -> Option<String> {
 }
 
 /// Every fixed string the UI shows. Some are only shown on Windows for
-/// now (hotkey dialog, notification area, drive button).
-#[cfg_attr(not(windows), allow(dead_code))]
+/// now (hotkey dialog, notification area, drive button), some only on
+/// macOS (Full Disk Access).
+#[allow(dead_code)]
 pub struct Text {
     pub search: &'static str,
     pub all_files: &'static str,
