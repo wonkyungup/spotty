@@ -171,21 +171,11 @@ Download from [Releases](https://github.com/wonkyungup/spotty/releases):
 | `Spotty-<version>-macos-arm64.dmg` | macOS 11 or newer on Apple silicon (M1 or later). Open it and drag **Spotty** onto **Applications**; see the [macOS guide](docs/macos.md) for the first launch. |
 | `Spotty-<version>-macos-x64.dmg` | The same for Intel Macs. (Apple menu → About This Mac shows which chip a Mac has.) |
 
-Or build from source:
-
-```sh
-# Rust 1.91 or newer (https://rustup.rs)
-git clone https://github.com/wonkyungup/spotty
-cd spotty
-cargo build --release
-# The program: target\release\spotty.exe (Windows), target/release/spotty (macOS)
-```
-
-On macOS, see the [macOS guide](docs/macos.md) for installing and the first launch. Building needs the Xcode command line tools and the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`). To get an app that starts from Finder, Launchpad or the Dock like any other, build it with `scripts/bundle-mac.sh` (it makes `target/release/Spotty.app`; add `--install` to copy it to `/Applications`, `--arch arm64` (Apple silicon) or `--arch x64` (Intel) to build for one chip, `--universal` for one app that runs on both, `--dmg` for a disk image), then give **Spotty** Full Disk Access when it asks.
-
 To index only certain folders, pass them as arguments: `spotty.exe D:\Projects` (a copy started this way does not stay in the background).
 
-> The program is not code-signed yet, so Windows SmartScreen may warn you on first launch. On macOS, `Spotty.app` is signed ad hoc, not with a Developer ID; the bare `target/release/spotty` opens a Terminal window when double-clicked, so use the app.
+> The program is not code-signed yet, so Windows SmartScreen may warn you on first launch. On macOS, `Spotty.app` is signed ad hoc, not with a Developer ID.
+
+To build it yourself, see [Building from source](#building-from-source).
 
 ## Performance
 
@@ -234,6 +224,18 @@ cargo test --release -p spotty-index whole_drive -- --ignored --nocapture
 # macOS
 cargo test --release -p spotty-index whole_disk -- --ignored --nocapture
 ```
+
+## Building from source
+
+```sh
+# Rust 1.91 or newer (https://rustup.rs)
+git clone https://github.com/wonkyungup/spotty
+cd spotty
+cargo build --release
+# The program: target\release\spotty.exe (Windows), target/release/spotty (macOS)
+```
+
+On macOS, building needs the Xcode command line tools and the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`). The bare `target/release/spotty` opens a Terminal window when double-clicked, so to get an app that starts from Finder, Launchpad or the Dock like any other, build it with `scripts/bundle-mac.sh` (it makes `target/release/Spotty.app`; add `--install` to copy it to `/Applications`, `--arch arm64` (Apple silicon) or `--arch x64` (Intel) to build for one chip, `--universal` for one app that runs on both, `--dmg` for a disk image), then give **Spotty** Full Disk Access when it asks. See the [macOS guide](docs/macos.md) for the first launch.
 
 ## How it is built
 
