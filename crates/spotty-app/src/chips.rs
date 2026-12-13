@@ -109,11 +109,8 @@ pub struct Chip {
 impl Chip {
     /// The words the query gets for this chip.
     pub fn token(&self) -> String {
-        let value = if self.value.contains(char::is_whitespace) {
-            format!("\"{}\"", self.value)
-        } else {
-            self.value.clone()
-        };
+        let value =
+            if self.value.contains(char::is_whitespace) { format!("\"{}\"", self.value) } else { self.value.clone() };
         format!("{}{value}", self.kind.prefix())
     }
 
@@ -252,7 +249,7 @@ mod tests {
             crate::i18n::store(lang);
             for kind in KINDS {
                 let (what, examples) = kind.help();
-                assert!(!what.is_empty() && examples.len() >= 1, "{lang:?} {kind:?}");
+                assert!(!what.is_empty() && !examples.is_empty(), "{lang:?} {kind:?}");
                 for (example, meaning) in examples {
                     assert!(!meaning.is_empty());
                     assert_eq!(last_word(example), example, "{lang:?} {example} is one word");

@@ -74,17 +74,17 @@ pub fn update(change: impl FnOnce(&mut Settings)) {
     let settings = current.get_or_insert_with(load);
     let before = settings.clone();
     change(settings);
-    if *settings != before {
-        if let Some(path) = file() {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            // Written aside, then swapped in: an app ended while writing
-            // leaves the old settings, not an empty file.
-            let tmp = path.with_extension("txt.tmp");
-            if std::fs::write(&tmp, settings.to_text()).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
+    if *settings != before
+        && let Some(path) = file()
+    {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Written aside, then swapped in: an app ended while writing
+        // leaves the old settings, not an empty file.
+        let tmp = path.with_extension("txt.tmp");
+        if std::fs::write(&tmp, settings.to_text()).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
         }
     }
 }
@@ -95,11 +95,11 @@ fn load() -> Settings {
         .map(|text| Settings::parse(&text))
         .unwrap_or_else(Settings::defaults);
     // Before settings.txt, the language was kept alone in language.txt.
-    if let Some(old) = crate::dirs_local().map(|d| d.join("language.txt")) {
-        if let Ok(code) = std::fs::read_to_string(&old) {
-            s.lang.get_or_insert(code.trim().to_string());
-            let _ = std::fs::remove_file(old);
-        }
+    if let Some(old) = crate::dirs_local().map(|d| d.join("language.txt"))
+        && let Ok(code) = std::fs::read_to_string(&old)
+    {
+        s.lang.get_or_insert(code.trim().to_string());
+        let _ = std::fs::remove_file(old);
     }
     s
 }

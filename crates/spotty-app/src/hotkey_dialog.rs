@@ -33,10 +33,10 @@ pub fn open(cx: &mut App) {
     if !cx.has_global::<OpenDialog>() {
         cx.set_global(OpenDialog::default());
     }
-    if let Some(handle) = cx.global::<OpenDialog>().0 {
-        if handle.update(cx, |_, window, _| window.activate_window()).is_ok() {
-            return;
-        }
+    if let Some(handle) = cx.global::<OpenDialog>().0
+        && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+    {
+        return;
     }
     let bounds = Bounds::centered(None, size(px(460.), px(250.)), cx);
     let opening = cx.open_window(
@@ -85,7 +85,8 @@ impl HotkeyDialog {
                     self.problem = None;
                 }
                 None => {
-                    self.problem = Some(if cfg!(target_os = "macos") { t().mac_hotkey_need_mod } else { t().hotkey_need_mod })
+                    self.problem =
+                        Some(if cfg!(target_os = "macos") { t().mac_hotkey_need_mod } else { t().hotkey_need_mod })
                 }
             },
         }
@@ -171,23 +172,16 @@ impl Render for HotkeyDialog {
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(
-                        Button::new("off")
-                            .ghost()
-                            .small()
-                            .label(t.hotkey_turn_off)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.chosen = None;
-                                this.problem = None;
-                                cx.notify();
-                            })),
-                    )
+                    .child(Button::new("off").ghost().small().label(t.hotkey_turn_off).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.chosen = None;
+                            this.problem = None;
+                            cx.notify();
+                        },
+                    )))
                     .child(div().flex_1())
                     .child(
-                        Button::new("cancel")
-                            .small()
-                            .label(t.cancel)
-                            .on_click(|_, window, _| window.remove_window()),
+                        Button::new("cancel").small().label(t.cancel).on_click(|_, window, _| window.remove_window()),
                     )
                     .child(
                         Button::new("save")

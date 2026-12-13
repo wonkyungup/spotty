@@ -53,9 +53,7 @@ pub(crate) fn read_dir(dir: &Path) -> io::Result<Vec<Child>> {
 }
 
 pub(crate) fn unix_time(t: io::Result<std::time::SystemTime>) -> i64 {
-    t.ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs() as i64)
+    t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Folders read at once while scanning: reading is mostly waiting on the
@@ -67,14 +65,11 @@ fn readers() -> usize {
 /// Reads several folders at once (one at a time when there are few).
 pub(crate) fn read_dirs(dirs: &[&Path]) -> Vec<io::Result<Vec<Child>>> {
     use rayon::prelude::*;
-    if dirs.len() > 2 {
-        if let Ok(pool) = rayon::ThreadPoolBuilder::new()
-            .num_threads(readers())
-            .thread_name(|i| format!("spotty-read-{i}"))
-            .build()
-        {
-            return pool.install(|| dirs.par_iter().map(|d| read_dir(d)).collect());
-        }
+    if dirs.len() > 2
+        && let Ok(pool) =
+            rayon::ThreadPoolBuilder::new().num_threads(readers()).thread_name(|i| format!("spotty-read-{i}")).build()
+    {
+        return pool.install(|| dirs.par_iter().map(|d| read_dir(d)).collect());
     }
     dirs.iter().map(|d| read_dir(d)).collect()
 }

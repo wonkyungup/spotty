@@ -13,21 +13,18 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-    UnregisterHotKey,
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, GetSystemMetrics, HICON,
-    IMAGE_ICON, InsertMenuW, LR_DEFAULTCOLOR, LoadImageW, MF_BYPOSITION, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
-    WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
-    WS_POPUP,
+    ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, GetSystemMetrics, HICON, IMAGE_ICON, InsertMenuW,
+    LR_DEFAULTCOLOR, LoadImageW, MF_BYPOSITION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MSGFLT_ALLOW,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
+    SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
+    WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -208,12 +205,7 @@ fn run(tx: Sender<TrayEvent>) {
 }
 
 fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
-    NOTIFYICONDATAW {
-        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd,
-        uID: 1,
-        ..Default::default()
-    }
+    NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, ..Default::default() }
 }
 
 unsafe fn add_icon(hwnd: HWND) {
@@ -222,17 +214,17 @@ unsafe fn add_icon(hwnd: HWND) {
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = WM_TRAY;
         // Resource 1: the icon built into the program (see build.rs).
-        if let Ok(module) = GetModuleHandleW(None) {
-            if let Ok(icon) = LoadImageW(
+        if let Ok(module) = GetModuleHandleW(None)
+            && let Ok(icon) = LoadImageW(
                 Some(module.into()),
                 PCWSTR(1 as _),
                 IMAGE_ICON,
                 GetSystemMetrics(SM_CXSMICON),
                 GetSystemMetrics(SM_CYSMICON),
                 LR_DEFAULTCOLOR,
-            ) {
-                data.hIcon = HICON(icon.0);
-            }
+            )
+        {
+            data.hIcon = HICON(icon.0);
         }
         fill_tip(&mut data);
         let _ = Shell_NotifyIconW(NIM_ADD, &data);
@@ -378,9 +370,7 @@ pub fn autostart_is_this() -> bool {
         .output()
         .is_ok_and(|o| {
             o.status.success()
-                && crate::win::console_text(&o.stdout)
-                    .to_lowercase()
-                    .contains(&exe.to_string_lossy().to_lowercase())
+                && crate::win::console_text(&o.stdout).to_lowercase().contains(&exe.to_string_lossy().to_lowercase())
         })
 }
 
@@ -413,9 +403,8 @@ pub fn leave_hidden_note() {
 /// True (once) if a copy started with `--background` just handed over to us.
 pub fn take_hidden_note() -> bool {
     let Some(p) = note_path() else { return false };
-    let fresh = std::fs::metadata(&p)
-        .and_then(|m| m.modified())
-        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() < 60));
+    let fresh =
+        std::fs::metadata(&p).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() < 60));
     let _ = std::fs::remove_file(&p);
     fresh
 }

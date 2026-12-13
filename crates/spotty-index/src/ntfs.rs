@@ -19,9 +19,8 @@ use std::sync::{Arc, RwLock};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
-    FSCTL_GET_NTFS_VOLUME_DATA, FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL,
-    NTFS_VOLUME_DATA_BUFFER, READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0,
-    USN_REASON_FILE_DELETE,
+    FSCTL_GET_NTFS_VOLUME_DATA, FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, NTFS_VOLUME_DATA_BUFFER,
+    READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0, USN_REASON_FILE_DELETE,
 };
 
 use crate::cache::{self, save_cache};
@@ -177,14 +176,10 @@ fn parse_record(rec: &[u8], number: u64, records: &mut [Record], names: &mut Str
                     let namespace = v[0x41];
                     let is_dos = namespace == NAMESPACE_DOS;
                     // Prefer a long name over the 8.3 DOS alias.
-                    if (!r.named || (r.name_is_dos && !is_dos))
-                        && v.len() >= 0x42 + name_len * 2
-                    {
+                    if (!r.named || (r.name_is_dos && !is_dos)) && v.len() >= 0x42 + name_len * 2 {
                         let units = (0..name_len).map(|k| le_u16(v, 0x42 + k * 2));
                         let start = names.len();
-                        names.extend(
-                            char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)),
-                        );
+                        names.extend(char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
                         // At most 255 UTF-16 units: at most 765 bytes.
                         r.name = start as u32;
                         r.name_len = (names.len() - start) as u16;
@@ -212,11 +207,7 @@ fn parse_record(rec: &[u8], number: u64, records: &mut [Record], names: &mut Str
 }
 
 /// Reads the MFT of the volume whose root is `root` (like `C:\`) into `index`.
-pub(crate) fn scan_volume(
-    root: &Path,
-    index: &Arc<RwLock<Index>>,
-    progress: &Arc<ScanProgress>,
-) -> io::Result<()> {
+pub(crate) fn scan_volume(root: &Path, index: &Arc<RwLock<Index>>, progress: &Arc<ScanProgress>) -> io::Result<()> {
     let root_str = root.to_string_lossy();
     let drive = root_str.trim_end_matches('\\');
     let volume = File::open(format!(r"\\.\{drive}"))?;
@@ -309,12 +300,7 @@ pub(crate) fn scan_volume(
         while state[cur] == UNKNOWN {
             let r = &records[cur];
             let parent = r.parent as usize;
-            if !r.in_use
-                || !r.named
-                || (cur as u64) < FIRST_USER_RECORD
-                || parent >= records.len()
-                || parent == cur
-            {
+            if !r.in_use || !r.named || (cur as u64) < FIRST_USER_RECORD || parent >= records.len() || parent == cur {
                 state[cur] = DROP;
                 break;
             }
@@ -341,10 +327,8 @@ pub(crate) fn scan_volume(
         }
     }
     // Exactly the room needed: growing by doubling would leave up to half unused.
-    let name_bytes: usize = (0..records.len())
-        .filter(|&n| state[n] == KEEP)
-        .map(|n| records[n].name_len as usize)
-        .sum();
+    let name_bytes: usize =
+        (0..records.len()).filter(|&n| state[n] == KEEP).map(|n| records[n].name_len as usize).sum();
     idx.entries.reserve_exact((next - base) as usize);
     idx.names.reserve_exact(name_bytes + root_str.len());
     for (n, r) in records.iter().enumerate() {
@@ -422,14 +406,10 @@ pub(crate) fn load_cached(
     let mut watch = Vec::new();
     let mut gone = Vec::new();
     for (slot, v) in loaded.volumes.iter_mut().enumerate() {
-        let fresh = wanted
-            .contains(&v.letter)
-            .then(|| open_volume(v.letter).ok())
-            .flatten()
-            .and_then(|f| {
-                let (id, first, next) = query_journal(&f)?;
-                (id == v.journal.0 && v.journal.1 >= first && v.journal.1 <= next).then_some(f)
-            });
+        let fresh = wanted.contains(&v.letter).then(|| open_volume(v.letter).ok()).flatten().and_then(|f| {
+            let (id, first, next) = query_journal(&f)?;
+            (id == v.journal.0 && v.journal.1 >= first && v.journal.1 <= next).then_some(f)
+        });
         match fresh {
             Some(file) => watch.push((slot, file)),
             None => {
@@ -502,12 +482,7 @@ enum Op {
 
 /// Follows the change journal forever, applying creates, deletes, renames
 /// and size/time changes to the index. Stops if the journal is reset.
-fn watch_journal(
-    volume: File,
-    slot: usize,
-    index: Arc<RwLock<Index>>,
-    progress: Arc<ScanProgress>,
-) {
+fn watch_journal(volume: File, slot: usize, index: Arc<RwLock<Index>>, progress: Arc<ScanProgress>) {
     let (journal_id, mut usn) = index.read().unwrap().volumes[slot].journal;
     // A rescan replaces the index: this watcher then belongs to nothing.
     let epoch = progress.epoch.load(Ordering::SeqCst);
@@ -598,8 +573,7 @@ fn parse_usn_records(mut b: &[u8]) -> Vec<Change> {
             let name_len = le_u16(r, 56) as usize;
             let name_off = le_u16(r, 58) as usize;
             if name_off + name_len <= len {
-                let units: Vec<u16> =
-                    (0..name_len / 2).map(|k| le_u16(r, name_off + k * 2)).collect();
+                let units: Vec<u16> = (0..name_len / 2).map(|k| le_u16(r, name_off + k * 2)).collect();
                 out.push(Change {
                     record: le_u64(r, 8) & RECORD_MASK,
                     parent: le_u64(r, 16) & RECORD_MASK,
@@ -621,10 +595,7 @@ fn apply_changes(changes: &[Change], usn: i64, index: &RwLock<Index>, slot: usiz
     let mut rest = changes;
     while !rest.is_empty() {
         let mut seen = std::collections::HashSet::new();
-        let end = rest
-            .iter()
-            .position(|c| seen.contains(&c.parent) || !seen.insert(c.record))
-            .unwrap_or(rest.len());
+        let end = rest.iter().position(|c| seen.contains(&c.parent) || !seen.insert(c.record)).unwrap_or(rest.len());
         apply_run(&rest[..end], usn, index, slot);
         rest = &rest[end..];
     }
@@ -665,13 +636,7 @@ fn apply_run(changes: &[Change], usn: i64, index: &RwLock<Index>, slot: usize) {
                             && !idx.within(parent, id);
                         Op::Update { id, rename: moved.then(|| (c.name.clone(), parent)), stat }
                     }
-                    None => Op::Create {
-                        record: c.record,
-                        parent,
-                        name: c.name.clone(),
-                        is_dir: c.is_dir,
-                        stat,
-                    },
+                    None => Op::Create { record: c.record, parent, name: c.name.clone(), is_dir: c.is_dir, stat },
                 })
             })
             .collect()
@@ -804,7 +769,8 @@ mod tests {
         println!("{}", index.read().unwrap().memory_report());
         {
             let idx = index.read().unwrap();
-            for q in ["", "report", "dog발", "*.dll", "ext:pdf", "size:>1gb", "pdf | hwp", "path:windows type:folder"] {
+            for q in ["", "report", "dog발", "*.dll", "ext:pdf", "size:>1gb", "pdf | hwp", "path:windows type:folder"]
+            {
                 let t = Instant::now();
                 let mut hits = idx.search(q);
                 let found = t.elapsed();

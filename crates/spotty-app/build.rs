@@ -7,8 +7,6 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/spotty.ico");
     // The target's OS, not the host's: this script runs on the build machine.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        embed_resource::compile("assets/spotty.rc", embed_resource::NONE)
-            .manifest_optional()
-            .unwrap();
+        embed_resource::compile("assets/spotty.rc", embed_resource::NONE).manifest_optional().unwrap();
     }
 }

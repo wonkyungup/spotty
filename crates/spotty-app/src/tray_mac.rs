@@ -20,8 +20,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar,
-    NSStatusItem, NSVariableStatusItemLength,
+    NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem,
+    NSVariableStatusItemLength,
 };
 use objc2_foundation::{NSObjectProtocol, NSSize, NSString};
 
@@ -96,7 +96,13 @@ thread_local! {
     static STATUS: RefCell<Option<Status>> = const { RefCell::new(None) };
 }
 
-fn menu_item(mtm: MainThreadMarker, target: &TrayTarget, title: &str, tag: isize, checked: Option<bool>) -> Retained<NSMenuItem> {
+fn menu_item(
+    mtm: MainThreadMarker,
+    target: &TrayTarget,
+    title: &str,
+    tag: isize,
+    checked: Option<bool>,
+) -> Retained<NSMenuItem> {
     let item = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
@@ -338,7 +344,14 @@ fn register_hotkey() {
     static HANDLER: std::sync::Once = std::sync::Once::new();
     HANDLER.call_once(|| unsafe {
         let spec = EventTypeSpec { event_class: KEYBOARD, event_kind: HOTKEY_PRESSED };
-        InstallEventHandler(GetApplicationEventTarget(), on_hotkey, 1, &spec, std::ptr::null_mut(), std::ptr::null_mut());
+        InstallEventHandler(
+            GetApplicationEventTarget(),
+            on_hotkey,
+            1,
+            &spec,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
     });
     let old = HOTKEY_REF.swap(std::ptr::null_mut(), Ordering::AcqRel);
     if !old.is_null() {

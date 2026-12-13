@@ -48,10 +48,8 @@ pub struct ResultsTable {
 
 impl ResultsTable {
     pub fn new(index: Arc<RwLock<Index>>) -> Self {
-        let columns = COLUMNS
-            .iter()
-            .map(|&(key, id, width)| Column::new(id, column_title(key)).width(px(width)))
-            .collect();
+        let columns =
+            COLUMNS.iter().map(|&(key, id, width)| Column::new(id, column_title(key)).width(px(width))).collect();
         // Like Explorer: by name to start with.
         Self {
             index,
@@ -77,18 +75,11 @@ impl ResultsTable {
         let Some(&id) = self.results.get(row) else {
             return;
         };
-        let from = self
-            .anchor
-            .and_then(|a| self.results.iter().position(|&r| r == a))
-            .unwrap_or(row);
+        let from = self.anchor.and_then(|a| self.results.iter().position(|&r| r == a)).unwrap_or(row);
         if !add {
             self.selected.clear();
         }
-        let (a, b) = if from <= row {
-            (from, row)
-        } else {
-            (row, from)
-        };
+        let (a, b) = if from <= row { (from, row) } else { (row, from) };
         self.selected.extend(self.results[a..=b].iter().copied());
         self.anchor.get_or_insert(id);
     }
@@ -102,11 +93,7 @@ impl ResultsTable {
         if self.selected.is_empty() {
             return Vec::new();
         }
-        self.results
-            .iter()
-            .copied()
-            .filter(|id| self.selected.contains(id))
-            .collect()
+        self.results.iter().copied().filter(|id| self.selected.contains(id)).collect()
     }
 }
 
@@ -128,26 +115,13 @@ impl TableDelegate for ResultsTable {
     /// sorted column only.
     /// Explorer-style selection: click, Ctrl+click to toggle, Shift+click for
     /// a range (Ctrl+Shift adds the range).
-    fn render_tr(
-        &mut self,
-        row_ix: usize,
-        _: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> Stateful<Div> {
-        let picked = self
-            .results
-            .get(row_ix)
-            .is_some_and(|id| self.selected.contains(id));
+    fn render_tr(&mut self, row_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
+        let picked = self.results.get(row_ix).is_some_and(|id| self.selected.contains(id));
         // The same colour the table gives its focused row.
-        let bg = if cx.theme().list.active_highlight {
-            cx.theme().tokens.table_active
-        } else {
-            cx.theme().tokens.accent
-        };
-        div()
-            .id(("row", row_ix))
-            .when(picked, |d| d.bg(bg))
-            .on_click(cx.listener(move |table, e: &ClickEvent, _, cx| {
+        let bg =
+            if cx.theme().list.active_highlight { cx.theme().tokens.table_active } else { cx.theme().tokens.accent };
+        div().id(("row", row_ix)).when(picked, |d| d.bg(bg)).on_click(cx.listener(
+            move |table, e: &ClickEvent, _, cx| {
                 let m = e.modifiers();
                 let ctrl = m.secondary(cx);
                 let d = table.delegate_mut();
@@ -171,15 +145,12 @@ impl TableDelegate for ResultsTable {
                     d.select_only(row_ix);
                 }
                 cx.notify();
-            }))
+            },
+        ))
     }
 
     /// No results: the Spotty dog sniffs back and forth, finding nothing.
-    fn render_empty(
-        &mut self,
-        _: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
+    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         v_flex()
             .size_full()
@@ -191,48 +162,27 @@ impl TableDelegate for ResultsTable {
                     .relative()
                     .w(px(160.))
                     .h(px(70.))
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .text_size(px(48.))
-                            .child("🐕")
-                            .with_animation(
-                                "sniff",
-                                Animation::new(Duration::from_millis(2600)).repeat(),
-                                |d, t| {
-                                    // Nose to the ground, left and right, with a little bob.
-                                    let sway = (t * std::f32::consts::TAU).sin();
-                                    let bob = (t * std::f32::consts::TAU * 4.0).sin().abs() * 3.0;
-                                    d.left(px(50.0 + sway * 40.0)).bottom(px(bob))
-                                },
-                            ),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .text_lg()
-                            .text_color(muted)
-                            .child("?")
-                            .with_animation(
-                                "puzzled",
-                                Animation::new(Duration::from_millis(1300)).repeat(),
-                                |d, t| d.opacity(0.35 + 0.65 * (t * std::f32::consts::PI).sin()),
-                            ),
-                    ),
+                    .child(div().absolute().bottom_0().text_size(px(48.)).child("🐕").with_animation(
+                        "sniff",
+                        Animation::new(Duration::from_millis(2600)).repeat(),
+                        |d, t| {
+                            // Nose to the ground, left and right, with a little bob.
+                            let sway = (t * std::f32::consts::TAU).sin();
+                            let bob = (t * std::f32::consts::TAU * 4.0).sin().abs() * 3.0;
+                            d.left(px(50.0 + sway * 40.0)).bottom(px(bob))
+                        },
+                    ))
+                    .child(div().absolute().top_0().right_0().text_lg().text_color(muted).child("?").with_animation(
+                        "puzzled",
+                        Animation::new(Duration::from_millis(1300)).repeat(),
+                        |d, t| d.opacity(0.35 + 0.65 * (t * std::f32::consts::PI).sin()),
+                    )),
             )
             .child(div().text_sm().font_semibold().child(t().nothing_found))
             .child(div().text_xs().text_color(muted).child(t().nothing_found_hint))
     }
 
-    fn render_th(
-        &mut self,
-        col_ix: usize,
-        _: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
+    fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         let key = COLUMNS[col_ix].0;
         let arrow = match self.sort {
             Some((k, false)) if k == key => Some(IconName::ChevronUp),
@@ -279,23 +229,13 @@ impl TableDelegate for ResultsTable {
             SortKey::Name => h_flex()
                 .gap_2()
                 .overflow_hidden()
-                .child(crate::entry_icon(
-                    &idx.path(id),
-                    idx.is_dir(id),
-                    idx.extension(id),
-                    false,
-                ))
+                .child(crate::entry_icon(&idx.path(id), idx.is_dir(id), idx.extension(id), false))
                 .child(div().truncate().child(idx.name(id).to_string()))
                 .into_any_element(),
-            SortKey::Path => div()
-                .truncate()
-                .text_color(muted)
-                .child(idx.parent_path(id).display().to_string())
-                .into_any_element(),
-            SortKey::Modified => div()
-                .text_color(muted)
-                .child(format_time(idx.modified(id)))
-                .into_any_element(),
+            SortKey::Path => {
+                div().truncate().text_color(muted).child(idx.parent_path(id).display().to_string()).into_any_element()
+            }
+            SortKey::Modified => div().text_color(muted).child(format_time(idx.modified(id))).into_any_element(),
             SortKey::Kind => div()
                 .truncate()
                 .text_color(muted)
@@ -305,11 +245,7 @@ impl TableDelegate for ResultsTable {
                 .w_full()
                 .text_right()
                 .text_color(muted)
-                .child(if idx.is_dir(id) {
-                    String::new()
-                } else {
-                    format_size(idx.size(id))
-                })
+                .child(if idx.is_dir(id) { String::new() } else { format_size(idx.size(id)) })
                 .into_any_element(),
         }
     }
@@ -339,11 +275,7 @@ pub(crate) fn format_time(secs: i64) -> String {
     };
     let t = utc.with_timezone(&Local);
     let (pm, hour) = t.hour12();
-    format!(
-        "{} {}",
-        t.format("%Y-%m-%d"),
-        i18n::clock(pm, hour, t.hour(), t.minute())
-    )
+    format!("{} {}", t.format("%Y-%m-%d"), i18n::clock(pm, hour, t.hour(), t.minute()))
 }
 
 /// Like Explorer: kilobytes rounded up, "1,234KB".

@@ -50,7 +50,8 @@ thread_local! {
 pub(crate) fn read_dir(dir: &Path) -> io::Result<Vec<Child>> {
     let c_dir = CString::new(dir.as_os_str().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     // Not following a symlink: its target is listed where it really is.
-    let fd = unsafe { libc::open(c_dir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    let fd =
+        unsafe { libc::open(c_dir.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -81,7 +82,13 @@ pub(crate) fn read_dir(dir: &Path) -> io::Result<Vec<Child>> {
         loop {
             let bytes = buf.len() * 8;
             let n = unsafe {
-                libc::getattrlistbulk(fd.0, &mut attrs as *mut _ as *mut c_void, buf.as_mut_ptr() as *mut c_void, bytes, 0)
+                libc::getattrlistbulk(
+                    fd.0,
+                    &mut attrs as *mut _ as *mut c_void,
+                    buf.as_mut_ptr() as *mut c_void,
+                    bytes,
+                    0,
+                )
             };
             if n < 0 {
                 return Err(io::Error::last_os_error());
@@ -165,8 +172,7 @@ fn parse_entry(r: &[u8]) -> Option<Child> {
 // ---- FSEvents -------------------------------------------------------------
 
 type FSEventStreamRef = *mut c_void;
-type FSEventStreamCallback =
-    extern "C" fn(FSEventStreamRef, *mut c_void, usize, *mut c_void, *const u32, *const u64);
+type FSEventStreamCallback = extern "C" fn(FSEventStreamRef, *mut c_void, usize, *mut c_void, *const u32, *const u64);
 
 #[repr(C)]
 struct FSEventStreamContext {
@@ -214,9 +220,7 @@ pub(crate) fn current_event_id() -> u64 {
 
 /// The id of the event history of the disk that holds the user's files.
 fn history_id() -> Option<[u8; 16]> {
-    let disk = ["/System/Volumes/Data", "/"]
-        .iter()
-        .find_map(|p| std::fs::symlink_metadata(p).ok())?;
+    let disk = ["/System/Volumes/Data", "/"].iter().find_map(|p| std::fs::symlink_metadata(p).ok())?;
     let dev = std::os::unix::fs::MetadataExt::dev(&disk) as libc::dev_t;
     let uuid = unsafe { FSEventsCopyUUIDForDevice(dev) };
     if uuid.is_null() {
@@ -225,8 +229,8 @@ fn history_id() -> Option<[u8; 16]> {
     let b = unsafe { CFUUIDGetUUIDBytes(uuid) };
     unsafe { CFRelease(uuid as *const c_void) };
     Some([
-        b.byte0, b.byte1, b.byte2, b.byte3, b.byte4, b.byte5, b.byte6, b.byte7, b.byte8, b.byte9, b.byte10,
-        b.byte11, b.byte12, b.byte13, b.byte14, b.byte15,
+        b.byte0, b.byte1, b.byte2, b.byte3, b.byte4, b.byte5, b.byte6, b.byte7, b.byte8, b.byte9, b.byte10, b.byte11,
+        b.byte12, b.byte13, b.byte14, b.byte15,
     ])
 }
 
@@ -235,7 +239,13 @@ fn os_build() -> String {
     let mut buf = [0u8; 64];
     let mut len = buf.len();
     let ok = unsafe {
-        libc::sysctlbyname(c"kern.osversion".as_ptr(), buf.as_mut_ptr() as *mut c_void, &mut len, std::ptr::null_mut(), 0)
+        libc::sysctlbyname(
+            c"kern.osversion".as_ptr(),
+            buf.as_mut_ptr() as *mut c_void,
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
     } == 0;
     if !ok {
         return String::new();
@@ -321,17 +331,14 @@ pub(crate) fn watch(
     progress: &Arc<ScanProgress>,
 ) {
     let (tx, rx) = mpsc::channel::<Vec<Event>>();
-    let started = std::thread::Builder::new()
-        .name("spotty-fsevents".into())
-        .spawn(move || run_stream(&roots, since, tx));
+    let started =
+        std::thread::Builder::new().name("spotty-fsevents".into()).spawn(move || run_stream(&roots, since, tx));
     if started.is_err() {
         return;
     }
     let (index, progress) = (index.clone(), progress.clone());
     progress.live.store(true, Ordering::Relaxed);
-    let _ = std::thread::Builder::new()
-        .name("spotty-live".into())
-        .spawn(move || follow(rx, excluded, index, progress));
+    let _ = std::thread::Builder::new().name("spotty-live".into()).spawn(move || follow(rx, excluded, index, progress));
 }
 
 /// Runs an FSEvents stream on this thread, sending what it reports, until
@@ -346,7 +353,8 @@ fn run_stream(roots: &[PathBuf], since: u64, tx: mpsc::Sender<Vec<Event>>) {
                     as *const c_void
             })
             .collect();
-        let paths = CFArrayCreate(kCFAllocatorDefault, strings.as_ptr(), strings.len() as CFIndex, &kCFTypeArrayCallBacks);
+        let paths =
+            CFArrayCreate(kCFAllocatorDefault, strings.as_ptr(), strings.len() as CFIndex, &kCFTypeArrayCallBacks);
         for s in strings {
             CFRelease(s);
         }
@@ -358,7 +366,15 @@ fn run_stream(roots: &[PathBuf], since: u64, tx: mpsc::Sender<Vec<Event>>) {
             release: std::ptr::null(),
             copy_description: std::ptr::null(),
         };
-        let stream = FSEventStreamCreate(kCFAllocatorDefault, on_events, &context, paths as *const c_void, since, 0.3, CREATE_NO_DEFER);
+        let stream = FSEventStreamCreate(
+            kCFAllocatorDefault,
+            on_events,
+            &context,
+            paths as *const c_void,
+            since,
+            0.3,
+            CREATE_NO_DEFER,
+        );
         CFRelease(paths as *const c_void);
         if stream.is_null() {
             crate::log("index: could not follow changes (FSEvents)");
@@ -408,7 +424,12 @@ extern "C" fn on_events(
 }
 
 /// Applies what the stream reports, in batches.
-fn follow(rx: mpsc::Receiver<Vec<Event>>, excluded: Vec<PathBuf>, index: Arc<RwLock<Index>>, progress: Arc<ScanProgress>) {
+fn follow(
+    rx: mpsc::Receiver<Vec<Event>>,
+    excluded: Vec<PathBuf>,
+    index: Arc<RwLock<Index>>,
+    progress: Arc<ScanProgress>,
+) {
     // A rescan replaces the index: this then belongs to nothing.
     let epoch = progress.epoch.load(Ordering::SeqCst);
     let current = || progress.epoch.load(Ordering::SeqCst) == epoch;
@@ -449,7 +470,9 @@ fn follow(rx: mpsc::Receiver<Vec<Event>>, excluded: Vec<PathBuf>, index: Arc<RwL
                 replaying = false;
                 continue;
             }
-            if e.flags & (EVENT_ROOT_CHANGED | EVENT_MOUNT | EVENT_UNMOUNT) != 0 && e.flags & EVENT_MUST_SCAN_SUBDIRS == 0 {
+            if e.flags & (EVENT_ROOT_CHANGED | EVENT_MOUNT | EVENT_UNMOUNT) != 0
+                && e.flags & EVENT_MUST_SCAN_SUBDIRS == 0
+            {
                 continue;
             }
             changed.push(Changed { path: user_path(&e.path), deep: e.flags & EVENT_MUST_SCAN_SUBDIRS != 0 });
@@ -511,11 +534,7 @@ fn user_path(reported: &str) -> PathBuf {
 /// file by either form, so opening it by this name still works.
 pub(crate) fn composed(name: String) -> String {
     use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
-    if name.is_ascii() || is_nfc_quick(name.chars()) == IsNormalized::Yes {
-        name
-    } else {
-        name.nfc().collect()
-    }
+    if name.is_ascii() || is_nfc_quick(name.chars()) == IsNormalized::Yes { name } else { name.nfc().collect() }
 }
 
 /// `/usr/share/firmlinks`: (`/Users`, `Users`) and the like, longest first.
@@ -598,8 +617,7 @@ mod tests {
         crate::walk::scan_root(&tmp, &[], &index, &ScanProgress::default());
         crate::rebuild_ranks(&index);
         let history = history_id().unwrap();
-        index.write().unwrap().volumes =
-            vec![Volume { root: 0, history, event_id: 42, system: os_build() }];
+        index.write().unwrap().volumes = vec![Volume { root: 0, history, event_id: 42, system: os_build() }];
         let file = tmp.join("index.bin");
         cache::save(&index.read().unwrap(), &file).unwrap();
         let loaded = cache::load(&file).unwrap();
@@ -632,7 +650,8 @@ mod tests {
         println!("{}", index.read().unwrap().memory_report());
         {
             let idx = index.read().unwrap();
-            for q in ["", "report", "dog발", "*.dmg", "ext:pdf", "size:>1gb", "pdf | hwp", "path:library type:folder"] {
+            for q in ["", "report", "dog발", "*.dmg", "ext:pdf", "size:>1gb", "pdf | hwp", "path:library type:folder"]
+            {
                 let t = Instant::now();
                 let mut hits = idx.search(q);
                 let found = t.elapsed();
@@ -641,8 +660,7 @@ mod tests {
                 println!("search {q:?}: {found:?}, {} hits, sorted by size in {:?}", hits.len(), t.elapsed());
             }
         }
-        index.write().unwrap().volumes =
-            vec![Volume { root: 0, history: [0; 16], event_id: 1, system: String::new() }];
+        index.write().unwrap().volumes = vec![Volume { root: 0, history: [0; 16], event_id: 1, system: String::new() }];
         let file = std::env::temp_dir().join("spotty-whole-disk.bin");
         let t = Instant::now();
         cache::save(&index.read().unwrap(), &file).unwrap();

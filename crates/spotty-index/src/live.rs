@@ -72,11 +72,11 @@ fn tidy(mut changed: Vec<Changed>, excluded: &[PathBuf]) -> Vec<Changed> {
     changed.sort_by(|a, b| a.path.cmp(&b.path));
     let mut out: Vec<Changed> = Vec::with_capacity(changed.len());
     for c in changed {
-        if let Some(last) = out.last_mut() {
-            if last.path == c.path {
-                last.deep |= c.deep;
-                continue;
-            }
+        if let Some(last) = out.last_mut()
+            && last.path == c.path
+        {
+            last.deep |= c.deep;
+            continue;
         }
         out.push(c);
     }
@@ -160,10 +160,10 @@ fn compare(
         let listing = match listing {
             Ok(listing) => listing,
             Err(err) if gone(&err) => {
-                if let Some(parent) = path.parent() {
-                    if idx.entries[id as usize].parent != NO_PARENT {
-                        retry.push(Changed { path: parent.to_path_buf(), deep: false });
-                    }
+                if let Some(parent) = path.parent()
+                    && idx.entries[id as usize].parent != NO_PARENT
+                {
+                    retry.push(Changed { path: parent.to_path_buf(), deep: false });
                 }
                 return;
             }
@@ -187,7 +187,7 @@ fn compare(
                     }
                     if deep && c.is_dir && !c.mount {
                         let child_path = path.join(&c.name);
-                        if !excluded.iter().any(|x| *x == child_path) {
+                        if !excluded.contains(&child_path) {
                             next.push((have, child_path, true));
                         }
                     }
@@ -244,7 +244,7 @@ fn apply_plan(idx: &mut Index, plan: Plan, excluded: &[PathBuf]) -> Vec<(PathBuf
         let id = idx.push(&c.name, parent, c.is_dir, c.size, c.modified);
         idx.note_changed(id);
         let path = dir.join(&c.name);
-        if c.is_dir && !c.mount && !excluded.iter().any(|x| *x == path) {
+        if c.is_dir && !c.mount && !excluded.contains(&path) {
             todo.push((path, id));
         }
     }
@@ -270,11 +270,8 @@ fn resolve<'a>(idx: &Index, paths: impl Iterator<Item = &'a Path>) -> Vec<Option
     }
     paths
         .map(|path| {
-            let root = roots
-                .iter()
-                .copied()
-                .filter(|&r| path.starts_with(idx.name(r)))
-                .max_by_key(|&r| idx.name(r).len())?;
+            let root =
+                roots.iter().copied().filter(|&r| path.starts_with(idx.name(r))).max_by_key(|&r| idx.name(r).len())?;
             let rest = path.strip_prefix(idx.name(root)).ok()?;
             let mut at = root;
             for c in rest.components() {
@@ -467,7 +464,15 @@ mod tests {
         let p = |p: &str| root.join(p.trim_start_matches('/'));
         let c = |s: &str, deep| Changed { path: p(s), deep };
         let got = tidy(
-            vec![c("/a/b", false), c("/a", true), c("/a/b/c", true), c("/ab", false), c("/x", false), c("/x", true), c("/skip/y", false)],
+            vec![
+                c("/a/b", false),
+                c("/a", true),
+                c("/a/b/c", true),
+                c("/ab", false),
+                c("/x", false),
+                c("/x", true),
+                c("/skip/y", false),
+            ],
             &[p("/skip")],
         );
         assert_eq!(got, [c("/a", true), c("/ab", false), c("/x", true)]);

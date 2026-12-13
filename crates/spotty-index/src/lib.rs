@@ -285,9 +285,7 @@ impl Index {
     /// Entries changed since `seq`; None when no longer known.
     fn changed_since(&self, seq: u64) -> Option<&[EntryId]> {
         let start = self.change_seq - self.changes.len() as u64;
-        (start..=self.change_seq)
-            .contains(&seq)
-            .then(|| &self.changes[(seq - start) as usize..])
+        (start..=self.change_seq).contains(&seq).then(|| &self.changes[(seq - start) as usize..])
     }
 
     /// Gives back the room left over from growing while scanning.
@@ -486,7 +484,6 @@ impl Index {
             parent => self.path(parent),
         }
     }
-
 }
 
 /// Progress of a running scan, readable from any thread.
@@ -529,11 +526,7 @@ pub fn default_roots() -> (Vec<PathBuf>, Vec<PathBuf>) {
 /// batches so searches can run while the scan is still going. Folders in
 /// `excluded` are not entered. Symlinks and junctions are recorded but not
 /// followed. Folders the user cannot read are skipped.
-pub fn scan_in_background(
-    roots: Vec<PathBuf>,
-    excluded: Vec<PathBuf>,
-    index: Arc<RwLock<Index>>,
-) -> Arc<ScanProgress> {
+pub fn scan_in_background(roots: Vec<PathBuf>, excluded: Vec<PathBuf>, index: Arc<RwLock<Index>>) -> Arc<ScanProgress> {
     let progress = Arc::new(ScanProgress::default());
     start_scan(roots, excluded, index, progress.clone(), true);
     progress
@@ -542,12 +535,7 @@ pub fn scan_in_background(
 /// Throws the index away and scans again from scratch, ignoring the saved
 /// copy: for when live updates stopped and the index may be out of date.
 /// Ids from before are invalid afterwards.
-pub fn rescan(
-    roots: Vec<PathBuf>,
-    excluded: Vec<PathBuf>,
-    index: Arc<RwLock<Index>>,
-    progress: Arc<ScanProgress>,
-) {
+pub fn rescan(roots: Vec<PathBuf>, excluded: Vec<PathBuf>, index: Arc<RwLock<Index>>, progress: Arc<ScanProgress>) {
     *write_index(&index) = Index::default();
     progress.entries.store(0, Ordering::Relaxed);
     progress.used_mft.store(false, Ordering::Relaxed);
@@ -591,14 +579,12 @@ fn start_scan(
             #[cfg(target_os = "macos")]
             let load_cached = |roots: &[PathBuf]| macos::load_cached(roots, &excluded, &index, &p);
             #[cfg(any(windows, target_os = "macos"))]
-            if cached {
-                if let Some(rest) = load_cached(&roots) {
-                    p.used_mft.store(true, Ordering::Relaxed);
-                    p.done.store(true, Ordering::Release);
-                    log(&format!("index: {}", index.read().unwrap().memory_report()));
-                    shown = true;
-                    todo = rest;
-                }
+            if cached && let Some(rest) = load_cached(&roots) {
+                p.used_mft.store(true, Ordering::Relaxed);
+                p.done.store(true, Ordering::Release);
+                log(&format!("index: {}", index.read().unwrap().memory_report()));
+                shown = true;
+                todo = rest;
             }
             if shown && todo.is_empty() {
                 return;
@@ -675,11 +661,7 @@ pub fn local_drives() -> Vec<Drive> {
     use windows::core::HSTRING;
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
-    let system = std::env::var("SystemDrive")
-        .ok()
-        .and_then(|d| d.chars().next())
-        .unwrap_or('C')
-        .to_ascii_uppercase();
+    let system = std::env::var("SystemDrive").ok().and_then(|d| d.chars().next()).unwrap_or('C').to_ascii_uppercase();
     let mask = unsafe { GetLogicalDrives() };
     let mut drives: Vec<Drive> = (0..26u8)
         .filter(|i| mask & (1 << i) != 0)
@@ -692,9 +674,7 @@ pub fn local_drives() -> Vec<Drive> {
                 return None;
             }
             let mut name = [0u16; 261];
-            let ok = unsafe {
-                GetVolumeInformationW(&HSTRING::from(&root), Some(&mut name), None, None, None, None)
-            };
+            let ok = unsafe { GetVolumeInformationW(&HSTRING::from(&root), Some(&mut name), None, None, None, None) };
             let label = if ok.is_ok() {
                 let n = name.iter().position(|&c| c == 0).unwrap_or(name.len());
                 String::from_utf16_lossy(&name[..n])
@@ -716,12 +696,7 @@ pub fn local_drives() -> Vec<Drive> {
 
 /// Starts over with other roots (drives added or removed), using the saved
 /// index for those it holds. Ids from before are invalid afterwards.
-pub fn restart(
-    roots: Vec<PathBuf>,
-    excluded: Vec<PathBuf>,
-    index: Arc<RwLock<Index>>,
-    progress: Arc<ScanProgress>,
-) {
+pub fn restart(roots: Vec<PathBuf>, excluded: Vec<PathBuf>, index: Arc<RwLock<Index>>, progress: Arc<ScanProgress>) {
     *write_index(&index) = Index::default();
     progress.entries.store(0, Ordering::Relaxed);
     progress.used_mft.store(false, Ordering::Relaxed);
@@ -916,9 +891,7 @@ mod tests {
         for n in names {
             idx.push(n, root, false, 1, 1);
         }
-        let found = |idx: &Index, q: &str| {
-            idx.search(q).iter().map(|&id| idx.name(id).to_string()).collect::<Vec<_>>()
-        };
+        let found = |idx: &Index, q: &str| idx.search(q).iter().map(|&id| idx.name(id).to_string()).collect::<Vec<_>>();
         assert_eq!(found(&idx, "REPORT"), ["Report.PDF"]);
         assert_eq!(found(&idx, "final"), ["보고서 Final.docx"]);
         assert_eq!(found(&idx, "보고서 fin"), ["보고서 Final.docx"]);

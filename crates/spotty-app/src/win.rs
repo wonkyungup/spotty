@@ -9,18 +9,16 @@ use std::sync::Arc;
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
-    GetObjectW, HGDIOBJ, ReleaseDC,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HGDIOBJ,
+    ReleaseDC,
 };
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
-    IsUserAnAdmin, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
-    SHGetImageList, SHIL_JUMBO, SHIL_SMALL, ShellExecuteW,
+    IsUserAnAdmin, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetImageList,
+    SHIL_JUMBO, SHIL_SMALL, ShellExecuteW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL,
-};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL};
 use windows::core::HSTRING;
 
 pub fn is_admin() -> bool {
@@ -33,10 +31,7 @@ pub fn relaunch_as_admin(args: &[OsString]) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
-    let params: Vec<String> = args
-        .iter()
-        .map(|a| format!("\"{}\"", a.to_string_lossy()))
-        .collect();
+    let params: Vec<String> = args.iter().map(|a| format!("\"{}\"", a.to_string_lossy())).collect();
     let result = unsafe {
         ShellExecuteW(
             None,
@@ -62,11 +57,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn schtasks(args: &[&str]) -> Option<std::process::Output> {
     use std::os::windows::process::CommandExt;
-    std::process::Command::new("schtasks")
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()
+    std::process::Command::new("schtasks").args(args).creation_flags(CREATE_NO_WINDOW).output().ok()
 }
 
 /// True if the task exists and starts this very program.
@@ -142,15 +133,8 @@ pub fn register_task() -> bool {
     if std::fs::write(&file, bytes).is_err() {
         return false;
     }
-    let ok = schtasks(&[
-        "/Create",
-        "/TN",
-        TASK_NAME,
-        "/XML",
-        &file.to_string_lossy(),
-        "/F",
-    ])
-    .is_some_and(|o| o.status.success());
+    let ok = schtasks(&["/Create", "/TN", TASK_NAME, "/XML", &file.to_string_lossy(), "/F"])
+        .is_some_and(|o| o.status.success());
     std::fs::remove_file(&file).ok();
     ok
 }
@@ -162,9 +146,7 @@ pub fn unregister_task() -> bool {
 }
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -175,9 +157,11 @@ pub enum IconSize {
     Jumbo,
 }
 
+/// Icons already loaded, by type (or path) and size; None where there is none.
+type IconCache = HashMap<(String, IconSize), Option<Arc<RenderImage>>>;
+
 thread_local! {
-    static CACHE: RefCell<HashMap<(String, IconSize), Option<Arc<RenderImage>>>> =
-        RefCell::new(HashMap::new());
+    static CACHE: RefCell<IconCache> = RefCell::new(HashMap::new());
 }
 
 /// Extensions whose icon comes from the file itself, not its type.
@@ -203,11 +187,7 @@ pub fn icon(path: &Path, is_dir: bool, ext: &str, size: IconSize) -> Option<Arc<
             load(path, is_dir, false, size)
         } else {
             // Look up by type only: no disk access.
-            let fake = if is_dir {
-                "folder".to_string()
-            } else {
-                format!("file.{ext}")
-            };
+            let fake = if is_dir { "folder".to_string() } else { format!("file.{ext}") };
             load(Path::new(&fake), is_dir, true, size)
         };
         cache.borrow_mut().insert((key, size), image.clone());
@@ -218,11 +198,7 @@ pub fn icon(path: &Path, is_dir: bool, ext: &str, size: IconSize) -> Option<Arc<
 fn load(path: &Path, is_dir: bool, by_type: bool, size: IconSize) -> Option<Arc<RenderImage>> {
     unsafe {
         let mut info = SHFILEINFOW::default();
-        let attrs = if is_dir {
-            FILE_ATTRIBUTE_DIRECTORY
-        } else {
-            FILE_ATTRIBUTE_NORMAL
-        };
+        let attrs = if is_dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
         let mut flags = SHGFI_SYSICONINDEX;
         if by_type {
             flags |= SHGFI_USEFILEATTRIBUTES;
@@ -263,11 +239,7 @@ unsafe fn hicon_to_image(hicon: HICON) -> Option<Arc<RenderImage>> {
             return None;
         }
         let mut bm = BITMAP::default();
-        GetObjectW(
-            HGDIOBJ(ii.hbmColor.0),
-            size_of::<BITMAP>() as i32,
-            Some(&mut bm as *mut _ as *mut _),
-        );
+        GetObjectW(HGDIOBJ(ii.hbmColor.0), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _));
         let (w, h) = (bm.bmWidth, bm.bmHeight);
         if w <= 0 || h <= 0 {
             free(&ii);
@@ -288,23 +260,16 @@ unsafe fn hicon_to_image(hicon: HICON) -> Option<Arc<RenderImage>> {
         };
         let mut pixels = vec![0u8; (w * h * 4) as usize];
         let dc = GetDC(None);
-        let lines = GetDIBits(
-            dc,
-            ii.hbmColor,
-            0,
-            h as u32,
-            Some(pixels.as_mut_ptr() as *mut _),
-            &mut bmi,
-            DIB_RGB_COLORS,
-        );
+        let lines =
+            GetDIBits(dc, ii.hbmColor, 0, h as u32, Some(pixels.as_mut_ptr() as *mut _), &mut bmi, DIB_RGB_COLORS);
         ReleaseDC(None, dc);
         free(&ii);
         if lines == 0 {
             return None;
         }
         // Old icons have no alpha channel: treat them as opaque.
-        if pixels.chunks_exact(4).all(|p| p[3] == 0) {
-            pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        if pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+            pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
         }
         let buffer = RgbaImage::from_raw(w as u32, h as u32, pixels)?;
         Some(Arc::new(RenderImage::new([Frame::new(buffer)])))
@@ -318,13 +283,13 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    CMF_NORMAL, CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, DefSubclassProc,
-    IContextMenu, IContextMenu2, IContextMenu3, ILCreateFromPathW, ILFindLastID, ILFree,
-    IShellFolder, RemoveWindowSubclass, SHBindToParent, SHGetDesktopFolder, SetWindowSubclass,
+    CMF_NORMAL, CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, DefSubclassProc, IContextMenu,
+    IContextMenu2, IContextMenu3, ILCreateFromPathW, ILFindLastID, ILFree, IShellFolder, RemoveWindowSubclass,
+    SHBindToParent, SHGetDesktopFolder, SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, DestroyMenu, GetCursorPos, InsertMenuW, MF_BYPOSITION, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-    WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
+    CreatePopupMenu, DestroyMenu, GetCursorPos, InsertMenuW, MF_BYPOSITION, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
 };
 use windows::core::{Interface, PCSTR, PCWSTR};
 
@@ -342,11 +307,8 @@ pub fn show_context_menu(paths: &[std::path::PathBuf]) {
         if hwnd.is_invalid() {
             return;
         }
-        let pidls: Vec<*mut ITEMIDLIST> = paths
-            .iter()
-            .map(|p| ILCreateFromPathW(&HSTRING::from(p.as_os_str())))
-            .filter(|p| !p.is_null())
-            .collect();
+        let pidls: Vec<*mut ITEMIDLIST> =
+            paths.iter().map(|p| ILCreateFromPathW(&HSTRING::from(p.as_os_str()))).filter(|p| !p.is_null()).collect();
         if pidls.is_empty() {
             return;
         }
@@ -383,15 +345,12 @@ unsafe fn menu_for(hwnd: HWND, pidls: &[*mut ITEMIDLIST]) -> windows::core::Resu
             pidls.iter().all(|&p| dir(p) == d0)
         };
         if same_folder {
-            let children: Vec<*const ITEMIDLIST> = pidls
-                .iter()
-                .map(|&p| ILFindLastID(p) as *const ITEMIDLIST)
-                .collect();
+            let children: Vec<*const ITEMIDLIST> =
+                pidls.iter().map(|&p| ILFindLastID(p) as *const ITEMIDLIST).collect();
             first.GetUIObjectOf(hwnd, &children, None)
         } else {
             let desktop = SHGetDesktopFolder()?;
-            let all: Vec<*const ITEMIDLIST> =
-                pidls.iter().map(|&p| p as *const ITEMIDLIST).collect();
+            let all: Vec<*const ITEMIDLIST> = pidls.iter().map(|&p| p as *const ITEMIDLIST).collect();
             desktop.GetUIObjectOf(hwnd, &all, None)
         }
     }
@@ -403,10 +362,7 @@ const OPEN_LOCATION: u32 = 0x8000;
 unsafe fn run_menu(hwnd: HWND, menu: &IContextMenu, paths: &[std::path::PathBuf]) {
     unsafe {
         let Ok(hmenu) = CreatePopupMenu() else { return };
-        if menu
-            .QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL)
-            .is_err()
-        {
+        if menu.QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL).is_err() {
             let _ = DestroyMenu(hmenu);
             return;
         }
@@ -418,14 +374,7 @@ unsafe fn run_menu(hwnd: HWND, menu: &IContextMenu, paths: &[std::path::PathBuf]
         let _ = GetCursorPos(&mut pt);
         MENU.with(|m| *m.borrow_mut() = Some(menu.clone()));
         let _ = SetWindowSubclass(hwnd, Some(menu_subclass), 1, 0);
-        let cmd = TrackPopupMenuEx(
-            hmenu,
-            (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
-            pt.x,
-            pt.y,
-            hwnd,
-            None,
-        );
+        let cmd = TrackPopupMenuEx(hmenu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, pt.x, pt.y, hwnd, None);
         let _ = RemoveWindowSubclass(hwnd, Some(menu_subclass), 1);
         MENU.with(|m| m.borrow_mut().take());
         if cmd.0 as u32 == OPEN_LOCATION {
@@ -461,26 +410,20 @@ unsafe extern "system" fn menu_subclass(
     _data: usize,
 ) -> LRESULT {
     unsafe {
-        if matches!(
-            msg,
-            WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR
-        ) {
+        if matches!(msg, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR) {
             let handled = MENU.with(|m| {
                 let m = m.borrow();
                 let menu = m.as_ref()?;
                 if let Ok(m3) = menu.cast::<IContextMenu3>() {
                     let mut result = LRESULT(0);
-                    if m3
-                        .HandleMenuMsg2(msg, wparam, lparam, Some(&mut result))
-                        .is_ok()
-                    {
+                    if m3.HandleMenuMsg2(msg, wparam, lparam, Some(&mut result)).is_ok() {
                         return Some(result);
                     }
                 }
-                if let Ok(m2) = menu.cast::<IContextMenu2>() {
-                    if m2.HandleMenuMsg(msg, wparam, lparam).is_ok() {
-                        return Some(LRESULT(0));
-                    }
+                if let Ok(m2) = menu.cast::<IContextMenu2>()
+                    && m2.HandleMenuMsg(msg, wparam, lparam).is_ok()
+                {
+                    return Some(LRESULT(0));
                 }
                 None
             });
@@ -532,8 +475,7 @@ pub fn reveal(paths: &[std::path::PathBuf]) {
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, PostMessageW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-    WM_SYSCOMMAND,
+    GetWindowRect, PostMessageW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_SYSCOMMAND,
 };
 
 /// The native handle of a gpui window.
@@ -584,4 +526,3 @@ pub fn place_client(window: &gpui::Window, client: gpui::Point<gpui::Pixels>) {
         let _ = SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
-

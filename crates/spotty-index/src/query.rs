@@ -46,7 +46,10 @@ enum Filter {
 const KINDS: &[(&[&str], &[&str])] = &[
     (
         &["image", "images", "photo", "picture", "이미지", "사진", "그림", "画像", "写真", "图片", "照片"],
-        &["jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "tif", "tiff", "svg", "ico", "avif", "raw", "cr2", "cr3", "nef", "arw", "dng", "psd"],
+        &[
+            "jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "tif", "tiff", "svg", "ico", "avif", "raw",
+            "cr2", "cr3", "nef", "arw", "dng", "psd",
+        ],
     ),
     (
         &["video", "videos", "movie", "동영상", "영상", "비디오", "動画", "ビデオ", "视频"],
@@ -58,19 +61,40 @@ const KINDS: &[(&[&str], &[&str])] = &[
     ),
     (
         &["document", "documents", "doc", "docs", "문서", "文書", "ドキュメント", "文档"],
-        &["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "hwp", "hwpx", "txt", "rtf", "odt", "ods", "odp", "csv", "md", "epub", "pages", "numbers", "key"],
+        &[
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "hwp", "hwpx", "txt", "rtf", "odt", "ods", "odp",
+            "csv", "md", "epub", "pages", "numbers", "key",
+        ],
     ),
     (
         &["archive", "archives", "zip", "compressed", "압축", "圧縮", "アーカイブ", "压缩"],
         &["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "zst", "cab", "iso", "alz", "egg"],
     ),
     (
-        &["program", "programs", "app", "exe", "executable", "프로그램", "실행", "실행파일", "앱", "プログラム", "アプリ", "程序", "应用"],
+        &[
+            "program",
+            "programs",
+            "app",
+            "exe",
+            "executable",
+            "프로그램",
+            "실행",
+            "실행파일",
+            "앱",
+            "プログラム",
+            "アプリ",
+            "程序",
+            "应用",
+        ],
         &["exe", "msi", "msix", "appx", "bat", "cmd", "ps1", "com", "lnk"],
     ),
     (
         &["code", "source", "코드", "소스", "コード", "ソース", "代码", "源码"],
-        &["rs", "c", "cc", "cpp", "h", "hpp", "cs", "java", "kt", "py", "js", "mjs", "ts", "jsx", "tsx", "go", "rb", "php", "swift", "html", "css", "scss", "json", "toml", "yaml", "yml", "xml", "sql", "sh", "vue", "dart", "lua"],
+        &[
+            "rs", "c", "cc", "cpp", "h", "hpp", "cs", "java", "kt", "py", "js", "mjs", "ts", "jsx", "tsx", "go", "rb",
+            "php", "swift", "html", "css", "scss", "json", "toml", "yaml", "yml", "xml", "sql", "sh", "vue", "dart",
+            "lua",
+        ],
     ),
 ];
 
@@ -189,7 +213,7 @@ impl Query {
             }
             Filter::Path(normalize_path(path))
         } else if let Some(v) = strip_any(&lower, &["kind:", "종류:"]) {
-            let Some(exts) = kind_exts(v) else { return None };
+            let exts = kind_exts(v)?;
             Filter::Ext(exts)
         } else if let Some(v) = strip_any(&lower, &["type:", "유형:"]) {
             match v {
@@ -199,10 +223,10 @@ impl Query {
             }
         } else if let Some(v) = strip_any(&lower, &["size:", "크기:"]) {
             // Half-typed values match everything until they make sense.
-            let Some((from, to)) = parse_size(v) else { return None };
+            let (from, to) = parse_size(v)?;
             Filter::Size(from, to)
         } else if let Some(v) = strip_any(&lower, &["dm:", "modified:", "날짜:"]) {
-            let Some((from, to)) = parse_modified(v, now) else { return None };
+            let (from, to) = parse_modified(v, now)?;
             Filter::Modified(from, to)
         } else if lower.contains(['\\', '/']) {
             Filter::Path(normalize_path(&lower))
@@ -291,10 +315,7 @@ fn parse_size(v: &str) -> Option<(u64, u64)> {
 fn midnight(day: NaiveDate) -> Option<i64> {
     let local = Local.from_local_datetime(&day.and_hms_opt(0, 0, 0)?);
     // A clock change at midnight skips it: the day starts an hour later.
-    local
-        .earliest()
-        .or_else(|| Local.from_local_datetime(&day.and_hms_opt(1, 0, 0)?).earliest())
-        .map(|t| t.timestamp())
+    local.earliest().or_else(|| Local.from_local_datetime(&day.and_hms_opt(1, 0, 0)?).earliest()).map(|t| t.timestamp())
 }
 
 /// The span a date value stands for, in Unix seconds.
@@ -321,17 +342,17 @@ fn when(v: &str, now: DateTime<Local>) -> Option<(i64, i64)> {
         return Some((since, i64::MAX));
     }
     let parts: Option<Vec<u32>> = v.split(['-', '.', '/']).map(|p| p.parse().ok()).collect();
-    match parts?.as_slice() {
+    match *parts?.as_slice() {
         // Shorter numbers are a year still being typed.
-        &[y] if (1970..10_000).contains(&y) => {
+        [y] if (1970..10_000).contains(&y) => {
             let y = y as i32;
             Some((midnight(NaiveDate::from_ymd_opt(y, 1, 1)?)?, midnight(NaiveDate::from_ymd_opt(y + 1, 1, 1)?)?))
         }
-        &[y, m] if y >= 1970 => {
+        [y, m] if y >= 1970 => {
             let first = NaiveDate::from_ymd_opt(y as i32, m, 1)?;
             Some((midnight(first)?, midnight(first.checked_add_months(Months::new(1))?)?))
         }
-        &[y, m, d] if y >= 1970 => day(NaiveDate::from_ymd_opt(y as i32, m, d)?),
+        [y, m, d] if y >= 1970 => day(NaiveDate::from_ymd_opt(y as i32, m, d)?),
         _ => None,
     }
 }
@@ -377,30 +398,16 @@ impl FolderPaths {
 
 fn join(folder: &str, name: &str) -> String {
     let sep = std::path::MAIN_SEPARATOR;
-    if folder.ends_with(sep) || folder.is_empty() {
-        format!("{folder}{name}")
-    } else {
-        format!("{folder}{sep}{name}")
-    }
+    if folder.ends_with(sep) || folder.is_empty() { format!("{folder}{name}") } else { format!("{folder}{sep}{name}") }
 }
 
 impl Term {
-    fn matches(
-        &self,
-        idx: &Index,
-        e: &Entry,
-        folders: Option<&FolderPaths>,
-    ) -> bool {
+    fn matches(&self, idx: &Index, e: &Entry, folders: Option<&FolderPaths>) -> bool {
         self.any.iter().any(|f| matches(idx, f, e, folders))
     }
 }
 
-fn matches(
-    idx: &Index,
-    filter: &Filter,
-    e: &Entry,
-    folders: Option<&FolderPaths>,
-) -> bool {
+fn matches(idx: &Index, filter: &Filter, e: &Entry, folders: Option<&FolderPaths>) -> bool {
     match filter {
         Filter::Name(t) => idx.name_contains(e, t),
         Filter::Ext(exts) => {
@@ -504,9 +511,7 @@ impl Index {
             .into_iter()
             .filter(|&id| {
                 let e = &self.entries[id as usize];
-                e.parent != NO_PARENT
-                    && !e.deleted()
-                    && query.terms.iter().all(|t| t.matches(self, e, None))
+                e.parent != NO_PARENT && !e.deleted() && query.terms.iter().all(|t| t.matches(self, e, None))
             })
             .map(rank)
             .collect();
@@ -540,9 +545,7 @@ impl Index {
             .enumerate()
             .filter(|(_, e)| {
                 // Roots carry a full path as their name; skip them.
-                e.parent != NO_PARENT
-                    && !e.deleted()
-                    && query.terms.iter().all(|t| t.matches(self, e, folders))
+                e.parent != NO_PARENT && !e.deleted() && query.terms.iter().all(|t| t.matches(self, e, folders))
             })
             .map(|(i, _)| i as EntryId)
             .collect();
@@ -625,8 +628,14 @@ mod tests {
         assert_eq!(filter("dm:20"), None, "a year still being typed");
         assert_eq!(filter("dm:2026-13"), None);
         let today = now.date_naive();
-        assert_eq!(filter("dm:오늘"), Some(Filter::Modified(midnight(today).unwrap(), midnight(today.succ_opt().unwrap()).unwrap())));
-        assert_eq!(filter("dm:yesterday"), Some(Filter::Modified(midnight(today.pred_opt().unwrap()).unwrap(), midnight(today).unwrap())));
+        assert_eq!(
+            filter("dm:오늘"),
+            Some(Filter::Modified(midnight(today).unwrap(), midnight(today.succ_opt().unwrap()).unwrap()))
+        );
+        assert_eq!(
+            filter("dm:yesterday"),
+            Some(Filter::Modified(midnight(today.pred_opt().unwrap()).unwrap(), midnight(today).unwrap()))
+        );
         assert_eq!(filter("dm:7일"), Some(Filter::Modified(now.timestamp() - 7 * 86_400, i64::MAX)));
         assert_eq!(filter("dm:2w"), filter("dm:14d"));
         assert_eq!(filter("dm:1y"), filter("dm:12개월"));

@@ -71,11 +71,7 @@ impl Palette {
     }
 
     pub fn of(cx: &App) -> Self {
-        if Theme::global(cx).is_dark() {
-            Self::dark()
-        } else {
-            Self::light()
-        }
+        if Theme::global(cx).is_dark() { Self::dark() } else { Self::light() }
     }
 }
 

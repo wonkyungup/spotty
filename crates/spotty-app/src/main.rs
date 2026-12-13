@@ -20,12 +20,12 @@ mod palette;
 mod permission;
 mod search_tab;
 mod settings;
+mod table;
 #[cfg(windows)]
 mod tray;
 #[cfg(target_os = "macos")]
 #[path = "tray_mac.rs"]
 mod tray;
-mod table;
 #[cfg(windows)]
 mod win;
 
@@ -119,12 +119,7 @@ struct Spotty {
 
 impl Spotty {
     /// A window with the given tabs, or one empty tab.
-    fn new(
-        shared: Shared,
-        seeds: Vec<TabSeed>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(shared: Shared, seeds: Vec<TabSeed>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let index = shared.index.clone();
         let progress = shared.progress.clone();
 
@@ -145,13 +140,11 @@ impl Spotty {
             let mut last_refresh = Instant::now();
             let mut tick = 0u32;
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(250))
-                    .await;
+                cx.background_executor().timer(Duration::from_millis(250)).await;
                 tick = tick.wrapping_add(1);
                 let ok = this.update_in(cx, |this, window, cx| {
                     // Once a second, remember the window the user is in.
-                    if tick % 4 == 0 && window.is_window_active() {
+                    if tick.is_multiple_of(4) && window.is_window_active() {
                         this.remember(window, cx);
                     }
                     // Epoch first: if it is new and the scan is done, that scan is.
@@ -205,9 +198,7 @@ impl Spotty {
             if window.window_handle().window_id() != this_window {
                 return;
             }
-            let handled = me
-                .update(cx, |this, cx| this.search_box_key(&event.keystroke, window, cx))
-                .unwrap_or(false);
+            let handled = me.update(cx, |this, cx| this.search_box_key(&event.keystroke, window, cx)).unwrap_or(false);
             if handled {
                 cx.stop_propagation();
             }
@@ -224,17 +215,10 @@ impl Spotty {
     }
 
     /// Adds a tab carrying another tab's query and sort, at `at` (clamped).
-    fn insert_tab(
-        &mut self,
-        seed: TabSeed,
-        at: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn insert_tab(&mut self, seed: TabSeed, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.index.clone();
         let tab = cx.new(|cx| SearchTab::from_seed(index, seed, window, cx));
-        self._subscriptions
-            .push(cx.observe(&tab, |_, _, cx| cx.notify()));
+        self._subscriptions.push(cx.observe(&tab, |_, _, cx| cx.notify()));
         let at = at.min(self.tabs.len());
         self.tabs.insert(at, tab);
         self.activate(at, window, cx);
@@ -244,11 +228,7 @@ impl Spotty {
     fn take_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> TabSeed {
         let seed = self.tabs.remove(ix).read(cx).seed(cx);
         if !self.tabs.is_empty() {
-            let active = if self.active > ix {
-                self.active - 1
-            } else {
-                self.active
-            };
+            let active = if self.active > ix { self.active - 1 } else { self.active };
             self.activate(active.min(self.tabs.len() - 1), window, cx);
         }
         seed
@@ -277,11 +257,8 @@ impl Spotty {
         // place of a neighbour once its middle passes into that one's slot.
         let width = self.tab_bounds.get(drag.ix).map_or(px(0.), |b| b.size.width);
         let middle = pos.x - drag.grab + width / 2.;
-        let target = self
-            .tab_bounds
-            .iter()
-            .position(|b| middle < b.right())
-            .or_else(|| self.tab_bounds.len().checked_sub(1));
+        let target =
+            self.tab_bounds.iter().position(|b| middle < b.right()).or_else(|| self.tab_bounds.len().checked_sub(1));
         if let Some(target) = target.filter(|&t| t != drag.ix && t < self.tabs.len()) {
             let tab = self.tabs.remove(drag.ix);
             self.tabs.insert(target, tab);
@@ -339,12 +316,8 @@ impl Spotty {
             let handle: AnyWindowHandle = handle.into();
             handle
                 .update(cx, |_, window, cx| {
-                    let view = cx
-                        .global::<Windows>()
-                        .0
-                        .iter()
-                        .find(|(h, _)| *h == handle)
-                        .and_then(|(_, v)| v.upgrade());
+                    let view =
+                        cx.global::<Windows>().0.iter().find(|(h, _)| *h == handle).and_then(|(_, v)| v.upgrade());
                     #[cfg(windows)]
                     win::place_client(window, client);
                     // The first tab is drawn at (6, 5); held by its middle
@@ -417,8 +390,7 @@ impl Spotty {
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.index.clone();
         let tab = cx.new(|cx| SearchTab::new(index, window, cx));
-        self._subscriptions
-            .push(cx.observe(&tab, |_, _, cx| cx.notify()));
+        self._subscriptions.push(cx.observe(&tab, |_, _, cx| cx.notify()));
         self.tabs.push(tab);
         self.activate(self.tabs.len() - 1, window, cx);
     }
@@ -431,19 +403,14 @@ impl Spotty {
             return;
         }
         self.tabs.remove(ix);
-        let active = if self.active > ix {
-            self.active - 1
-        } else {
-            self.active
-        };
+        let active = if self.active > ix { self.active - 1 } else { self.active };
         self.activate(active.min(self.tabs.len() - 1), window, cx);
     }
 
     /// Live updates stopped: forget the index and scan the disk again. Every
     /// window's results refer to the old index, so they are cleared first.
     fn rescan(&mut self, cx: &mut Context<Self>) {
-        let views: Vec<Entity<Spotty>> =
-            cx.global::<Windows>().0.iter().filter_map(|(_, v)| v.upgrade()).collect();
+        let views: Vec<Entity<Spotty>> = cx.global::<Windows>().0.iter().filter_map(|(_, v)| v.upgrade()).collect();
         let me = cx.entity();
         for view in views {
             if view == me {
@@ -473,14 +440,12 @@ impl Spotty {
             // Keep drive order, so the list reads C:, D:, ...
             roots.sort();
         }
-        let letters: Vec<char> =
-            roots.iter().filter_map(|r| r.to_string_lossy().chars().next()).collect();
+        let letters: Vec<char> = roots.iter().filter_map(|r| r.to_string_lossy().chars().next()).collect();
         settings::update(|s| s.drives = letters);
         *self.shared.roots.write().unwrap() = roots.clone();
         log(&format!("drives: {roots:?}"));
         // Every window's results refer to the old index.
-        let views: Vec<Entity<Spotty>> =
-            cx.global::<Windows>().0.iter().filter_map(|(_, v)| v.upgrade()).collect();
+        let views: Vec<Entity<Spotty>> = cx.global::<Windows>().0.iter().filter_map(|(_, v)| v.upgrade()).collect();
         let me = cx.entity();
         for view in views {
             if view == me {
@@ -505,8 +470,8 @@ impl Spotty {
             // Out of the way first: the new copy looks for a running one.
             tray::stop();
             let args = &self.shared.args;
-            let started = (args.is_empty() && win::task_registered() && win::run_task())
-                || win::relaunch_as_admin(args);
+            let started =
+                (args.is_empty() && win::task_registered() && win::run_task()) || win::relaunch_as_admin(args);
             log(&format!("restart as administrator: {started}"));
             if started {
                 cx.quit();
@@ -620,9 +585,7 @@ impl Spotty {
         match (menu, ks.key.as_str()) {
             (Some(_), "down") => tab.update(cx, |t, cx| t.menu_move(1, cx)),
             (Some(_), "up") => tab.update(cx, |t, cx| t.menu_move(-1, cx)),
-            (Some((kinds, selected)), "enter" | "tab") => {
-                tab.update(cx, |t, cx| t.pick(kinds[selected], window, cx))
-            }
+            (Some((kinds, selected)), "enter" | "tab") => tab.update(cx, |t, cx| t.pick(kinds[selected], window, cx)),
             (Some(_), "escape") => tab.update(cx, |t, cx| t.close_menu(window, cx)),
             (None, "enter") if !m.shift => return tab.update(cx, |t, cx| t.chip_from_text(window, cx)),
             (None, "backspace") => return tab.update(cx, |t, cx| t.pop_chip(cx)),
@@ -672,11 +635,7 @@ impl Spotty {
         let p = Palette::of(cx);
         let me = cx.entity().downgrade();
         let tab_count = self.tabs.len();
-        let dragging = self
-            .drag
-            .as_ref()
-            .filter(|d| d.active)
-            .map(|d| (d.ix, d.outside));
+        let dragging = self.drag.as_ref().filter(|d| d.active).map(|d| (d.ix, d.outside));
         // The held tab is drawn where the pointer has it, within the strip.
         let slide = self.drag.as_ref().filter(|d| d.active).and_then(|d| {
             let b = self.tab_bounds.get(d.ix)?;
@@ -684,14 +643,8 @@ impl Spotty {
             let hi = (self.strip_bounds.right() - b.size.width - px(40.)).max(lo);
             Some((d.ix, (d.x - d.grab).clamp(lo, hi) - b.left()))
         });
-        let mut strip = h_flex()
-            .relative()
-            .h(px(42.))
-            .px_1()
-            .flex_none()
-            .bg(p.bar_bg)
-            .border_b_1()
-            .border_color(p.bar_divider);
+        let mut strip =
+            h_flex().relative().h(px(42.)).px_1().flex_none().bg(p.bar_bg).border_b_1().border_color(p.bar_divider);
         for (ix, tab) in self.tabs.iter().enumerate() {
             let active = ix == self.active;
             let title = tab.read(cx).title();
@@ -700,99 +653,87 @@ impl Spotty {
             let offset = slide.filter(|(d, _)| *d == ix).map(|(_, o)| o);
             let me = me.clone();
             let pill = h_flex()
-                    .id(("tab", ix))
-                    .relative()
-                    .when_some(offset, |d, o| d.left(o))
-                    .when(lifted, |d| d.shadow_md().bg(p.tab_active))
-                    .when(torn, |d| d.opacity(0.45))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, e: &MouseDownEvent, _, _| {
-                            let left = this.tab_bounds.get(ix).map_or(e.position.x, |b| b.left());
-                            this.drag = Some(TabDrag {
-                                ix,
-                                start: e.position,
-                                grab: e.position.x - left,
-                                x: e.position.x,
-                                active: false,
-                                outside: false,
-                            });
-                        }),
+                .id(("tab", ix))
+                .relative()
+                .when_some(offset, |d, o| d.left(o))
+                .when(lifted, |d| d.shadow_md().bg(p.tab_active))
+                .when(torn, |d| d.opacity(0.45))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &MouseDownEvent, _, _| {
+                        let left = this.tab_bounds.get(ix).map_or(e.position.x, |b| b.left());
+                        this.drag = Some(TabDrag {
+                            ix,
+                            start: e.position,
+                            grab: e.position.x - left,
+                            x: e.position.x,
+                            active: false,
+                            outside: false,
+                        });
+                    }),
+                )
+                // Remember where this tab is, for reordering by drag.
+                .child(
+                    canvas(
+                        move |bounds, _, cx| {
+                            // Its place in the strip, without the slide.
+                            let mut bounds = bounds;
+                            bounds.origin.x -= offset.unwrap_or_default();
+                            me.update(cx, |this, _| {
+                                this.tab_bounds.resize(tab_count, Bounds::default());
+                                if let Some(b) = this.tab_bounds.get_mut(ix) {
+                                    *b = bounds;
+                                }
+                            })
+                            .ok();
+                        },
+                        |_, _, _, _| {},
                     )
-                    // Remember where this tab is, for reordering by drag.
-                    .child(
-                        canvas(
-                            move |bounds, _, cx| {
-                                // Its place in the strip, without the slide.
-                                let mut bounds = bounds;
-                                bounds.origin.x -= offset.unwrap_or_default();
-                                me.update(cx, |this, _| {
-                                    this.tab_bounds.resize(tab_count, Bounds::default());
-                                    if let Some(b) = this.tab_bounds.get_mut(ix) {
-                                        *b = bounds;
-                                    }
-                                })
-                                .ok();
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .size_full(),
-                    )
-                    .h(px(32.))
-                    .w(px(180.))
-                    .min_w(px(60.))
-                    .flex_shrink(1.)
-                    .mx(px(2.))
-                    .pl_3()
-                    .pr_1()
-                    .gap_2()
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(if active {
-                        p.tab_active_border
-                    } else {
-                        transparent_black()
-                    })
-                    .when(active, |d| d.bg(p.tab_active))
-                    .when(!active, |d| d.hover(move |d| d.bg(p.tab_hover)))
-                    .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
-                    .child(
-                        Icon::new(IconName::Search)
-                            .size(px(14.))
-                            .text_color(p.tab_muted),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .truncate()
-                            .text_color(if active { p.tab_text } else { p.tab_muted })
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .id(("close", ix))
-                            .size(px(20.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .text_xs()
-                            .text_color(p.tab_muted)
-                            .hover(move |d| d.bg(p.tab_hover).text_color(p.tab_text))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_tab(ix, window, cx);
-                            }))
-                            .child(Icon::new(IconName::Close).size(px(14.))),
-                    );
+                    .absolute()
+                    .size_full(),
+                )
+                .h(px(32.))
+                .w(px(180.))
+                .min_w(px(60.))
+                .flex_shrink(1.)
+                .mx(px(2.))
+                .pl_3()
+                .pr_1()
+                .gap_2()
+                .rounded(px(7.))
+                .border_1()
+                .border_color(if active { p.tab_active_border } else { transparent_black() })
+                .when(active, |d| d.bg(p.tab_active))
+                .when(!active, |d| d.hover(move |d| d.bg(p.tab_hover)))
+                .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+                .child(Icon::new(IconName::Search).size(px(14.)).text_color(p.tab_muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .truncate()
+                        .text_color(if active { p.tab_text } else { p.tab_muted })
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .id(("close", ix))
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .text_xs()
+                        .text_color(p.tab_muted)
+                        .hover(move |d| d.bg(p.tab_hover).text_color(p.tab_text))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(ix, window, cx);
+                        }))
+                        .child(Icon::new(IconName::Close).size(px(14.))),
+                );
             // Painted last, so the held tab passes over its neighbours.
-            strip = if offset.is_some() {
-                strip.child(deferred(pill).with_priority(1))
-            } else {
-                strip.child(pill)
-            };
+            strip = if offset.is_some() { strip.child(deferred(pill).with_priority(1)) } else { strip.child(pill) };
         }
         strip
             .child(
@@ -880,9 +821,8 @@ impl Spotty {
                 .text_sm()
         };
         let body = if let Some((kinds, selected)) = menu {
-            let mut list = panel(240.).child(
-                div().px_2().py_1().text_xs().text_color(theme.muted_foreground).child(t().filter_title),
-            );
+            let mut list = panel(240.)
+                .child(div().px_2().py_1().text_xs().text_color(theme.muted_foreground).child(t().filter_title));
             for (ix, kind) in kinds.into_iter().enumerate() {
                 let tab = tab.downgrade();
                 list = list.child(
@@ -951,40 +891,26 @@ impl Spotty {
         let theme_button = Button::new("theme")
             .ghost()
             .small()
-            .icon(if is_dark {
-                IconName::Moon
-            } else {
-                IconName::Sun
-            })
+            .icon(if is_dark { IconName::Moon } else { IconName::Sun })
             .label(if is_dark { t().dark } else { t().light })
             .dropdown_menu(move |menu, _, _| {
-                menu.item(
-                    PopupMenuItem::new(t().light)
-                        .icon(IconName::Sun)
-                        .checked(!is_dark)
-                        .on_click(|_, window, cx| {
-                            palette::apply(ThemeMode::Light, Some(window), cx);
-                            settings::update(|s| s.theme = Theme::Light);
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(t().dark)
-                        .icon(IconName::Moon)
-                        .checked(is_dark)
-                        .on_click(|_, window, cx| {
-                            palette::apply(ThemeMode::Dark, Some(window), cx);
-                            settings::update(|s| s.theme = Theme::Dark);
-                        }),
-                )
+                menu.item(PopupMenuItem::new(t().light).icon(IconName::Sun).checked(!is_dark).on_click(
+                    |_, window, cx| {
+                        palette::apply(ThemeMode::Light, Some(window), cx);
+                        settings::update(|s| s.theme = Theme::Light);
+                    },
+                ))
+                .item(PopupMenuItem::new(t().dark).icon(IconName::Moon).checked(is_dark).on_click(|_, window, cx| {
+                    palette::apply(ThemeMode::Dark, Some(window), cx);
+                    settings::update(|s| s.theme = Theme::Dark);
+                }))
                 .separator()
-                .item(
-                    PopupMenuItem::new(t().follow_system)
-                        .icon(IconName::Settings)
-                        .on_click(|_, window, cx| {
-                            palette::follow_system(Some(window), cx);
-                            settings::update(|s| s.theme = Theme::System);
-                        }),
-                )
+                .item(PopupMenuItem::new(t().follow_system).icon(IconName::Settings).on_click(
+                    |_, window, cx| {
+                        palette::follow_system(Some(window), cx);
+                        settings::update(|s| s.theme = Theme::System);
+                    },
+                ))
             });
 
         let current = i18n::lang();
@@ -1007,11 +933,8 @@ impl Spotty {
         #[cfg(windows)]
         let drive_button = self.shared.drive_mode.then(|| {
             let chosen = self.shared.roots.read().unwrap().clone();
-            let letters: Vec<String> = chosen
-                .iter()
-                .filter_map(|r| r.to_string_lossy().chars().next())
-                .map(|l| format!("{l}:"))
-                .collect();
+            let letters: Vec<String> =
+                chosen.iter().filter_map(|r| r.to_string_lossy().chars().next()).map(|l| format!("{l}:")).collect();
             let me = cx.entity().downgrade();
             Button::new("drives")
                 .ghost()
@@ -1113,47 +1036,24 @@ impl Spotty {
                                 )
                             })),
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(14.))
-                            .text_size(px(52.))
-                            .child("🐕")
-                            .with_animation(
-                                "dog",
-                                Animation::new(Duration::from_millis(2400)).repeat(),
-                                |d, t| {
-                                    let x = (TRACK - 60.0) * (1.0 - t);
-                                    let hop = (t * std::f32::consts::PI * 10.0).sin().abs() * 8.0;
-                                    d.left(px(x)).bottom(px(14.0 + hop))
-                                },
-                            ),
-                    ),
+                    .child(div().absolute().bottom(px(14.)).text_size(px(52.)).child("🐕").with_animation(
+                        "dog",
+                        Animation::new(Duration::from_millis(2400)).repeat(),
+                        |d, t| {
+                            let x = (TRACK - 60.0) * (1.0 - t);
+                            let hop = (t * std::f32::consts::PI * 10.0).sin().abs() * 8.0;
+                            d.left(px(x)).bottom(px(14.0 + hop))
+                        },
+                    )),
             )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .text_lg()
-                    .font_semibold()
-                    .child(t().sniffing)
-                    .children(dots),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(i18n::found(found)),
-            )
+            .child(h_flex().gap_1().text_lg().font_semibold().child(t().sniffing).children(dots))
+            .child(div().text_sm().text_color(theme.muted_foreground).child(i18n::found(found)))
     }
 
     fn render_details(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let header = h_flex()
-            .px_4()
-            .py_2()
-            .justify_between()
-            .child(div().text_sm().font_semibold().child(t().details))
-            .child(
+        let header =
+            h_flex().px_4().py_2().justify_between().child(div().text_sm().font_semibold().child(t().details)).child(
                 div()
                     .id("close-details")
                     .px_1()
@@ -1196,17 +1096,8 @@ impl Spotty {
                     .justify_center()
                     .gap_2()
                     .px_6()
-                    .child(
-                        Icon::new(IconName::Copy)
-                            .size(px(64.))
-                            .text_color(theme.muted_foreground),
-                    )
-                    .child(
-                        div()
-                            .text_base()
-                            .font_semibold()
-                            .child(i18n::selected(count)),
-                    )
+                    .child(Icon::new(IconName::Copy).size(px(64.)).text_color(theme.muted_foreground))
+                    .child(div().text_base().font_semibold().child(i18n::selected(count)))
                     .when(files > 0, |d| {
                         d.child(
                             div()
@@ -1236,11 +1127,7 @@ impl Spotty {
                     ))
                     .child(div().text_sm().font_semibold().child(t().what_to_find))
                     .child(
-                        div()
-                            .text_xs()
-                            .text_center()
-                            .text_color(theme.muted_foreground)
-                            .child(t().select_for_details),
+                        div().text_xs().text_center().text_color(theme.muted_foreground).child(t().select_for_details),
                     ),
             );
         };
@@ -1278,12 +1165,7 @@ impl Spotty {
                         .gap_4()
                         .justify_between()
                         .text_sm()
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(theme.muted_foreground)
-                                .child(label),
-                        )
+                        .child(div().flex_none().text_color(theme.muted_foreground).child(label))
                         .child(div().text_right().truncate().child(value))
                 }))
                 .child(
@@ -1309,12 +1191,7 @@ impl Render for Spotty {
         let tab = self.active_tab().clone();
         let (input, table, results, selected) = {
             let t = tab.read(cx);
-            (
-                t.input.clone(),
-                t.table.clone(),
-                t.result_count(cx),
-                t.selected_count(cx),
-            )
+            (t.input.clone(), t.table.clone(), t.result_count(cx), t.selected_count(cx))
         };
         let scanning = self.scanning();
         let indexed = self.progress.entries.load(Ordering::Relaxed);
@@ -1328,11 +1205,7 @@ impl Render for Spotty {
             if selected > 0 {
                 status.push(i18n::selected(selected));
             }
-            let live = if self.progress.live.load(Ordering::Relaxed) {
-                t().live_on
-            } else {
-                t().live_off
-            };
+            let live = if self.progress.live.load(Ordering::Relaxed) { t().live_on } else { t().live_off };
             status.push(format!("{} · {live}", i18n::total(indexed)));
         }
 
@@ -1344,10 +1217,7 @@ impl Render for Spotty {
                 .h_full()
                 .overflow_hidden()
                 .on_scroll(cx.listener(|this, _, _, _| this.last_interaction = Instant::now()))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _| this.last_interaction = Instant::now()),
-                )
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.last_interaction = Instant::now()))
                 .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, _| {
                     if e.pressed_button.is_some() {
                         this.last_interaction = Instant::now();
@@ -1431,11 +1301,7 @@ impl Render for Spotty {
                                 .cursor_pointer()
                                 .hover(|d| d.underline())
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if elevated {
-                                        this.rescan(cx)
-                                    } else {
-                                        this.relaunch_elevated(cx)
-                                    }
+                                    if elevated { this.rescan(cx) } else { this.relaunch_elevated(cx) }
                                 }))
                                 .child(if elevated { t().rescan } else { t().restart_admin }),
                         )
@@ -1452,9 +1318,7 @@ fn switch_language(lang: Lang, cx: &mut App) {
         let windows = cx.global::<Windows>().0.clone();
         for (handle, view) in windows {
             let Some(view) = view.upgrade() else { continue };
-            handle
-                .update(cx, |_, window, cx| view.update(cx, |v, cx| v.relabel(window, cx)))
-                .ok();
+            handle.update(cx, |_, window, cx| view.update(cx, |v, cx| v.relabel(window, cx))).ok();
         }
         cx.refresh_windows();
         #[cfg(target_os = "macos")]
@@ -1480,11 +1344,7 @@ pub(crate) fn open_path(path: &Path, reveal: bool) {
         }
         cmd.arg(path).spawn()
     } else {
-        let target = if reveal {
-            path.parent().unwrap_or(path)
-        } else {
-            path
-        };
+        let target = if reveal { path.parent().unwrap_or(path) } else { path };
         Command::new("xdg-open").arg(target).spawn()
     };
     if let Err(err) = result {
@@ -1519,22 +1379,14 @@ pub(crate) fn show_properties(path: &Path) {
 pub(crate) fn entry_icon(path: &Path, is_dir: bool, ext: &str, large: bool) -> AnyElement {
     #[cfg(windows)]
     {
-        let size = if large {
-            win::IconSize::Jumbo
-        } else {
-            win::IconSize::Small
-        };
+        let size = if large { win::IconSize::Jumbo } else { win::IconSize::Small };
         if let Some(image) = win::icon(path, is_dir, ext, size) {
             let px_size = if large { px(128.) } else { px(16.) };
             return img(image).size(px_size).flex_none().into_any_element();
         }
     }
     let _ = (path, ext);
-    div()
-        .flex_none()
-        .when(large, |d| d.text_size(px(96.)))
-        .child(if is_dir { "📁" } else { "📄" })
-        .into_any_element()
+    div().flex_none().when(large, |d| d.text_size(px(96.))).child(if is_dir { "📁" } else { "📄" }).into_any_element()
 }
 
 /// 1234567 -> "1,234,567"
@@ -1542,7 +1394,7 @@ pub(crate) fn group(n: impl ToString) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -1580,11 +1432,7 @@ fn main() {
     let background_flag = all.iter().any(|a| a == tray::BACKGROUND_FLAG);
     #[cfg(not(any(windows, target_os = "macos")))]
     let background_flag = false;
-    let raw: Vec<std::ffi::OsString> = all
-        .iter()
-        .filter(|a| !a.to_string_lossy().starts_with("--"))
-        .cloned()
-        .collect();
+    let raw: Vec<std::ffi::OsString> = all.iter().filter(|a| !a.to_string_lossy().starts_with("--")).cloned().collect();
     #[cfg(windows)]
     log(&format!("start pid {} admin {} args {all:?}", std::process::id(), win::is_admin()));
     // Already running in the background: show that copy instead.
@@ -1629,17 +1477,11 @@ fn main() {
     // Roots: command-line arguments, or every local drive.
     let args: Vec<PathBuf> = raw.iter().map(PathBuf::from).collect();
     let drive_mode = args.is_empty();
-    let (roots, excluded) = if args.is_empty() {
-        picked_drives().unwrap_or_else(default_roots)
-    } else {
-        (args, Vec::new())
-    };
+    let (roots, excluded) =
+        if args.is_empty() { picked_drives().unwrap_or_else(default_roots) } else { (args, Vec::new()) };
     // Leave a core for the UI thread while searches and sorts run.
     let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(cores.saturating_sub(1).max(1))
-        .build_global()
-        .ok();
+    rayon::ThreadPoolBuilder::new().num_threads(cores.saturating_sub(1).max(1)).build_global().ok();
 
     // macOS hides much of the disk without Full Disk Access: nothing is
     // indexed until it is granted (see permission.rs).
@@ -1671,52 +1513,51 @@ fn main() {
         });
     }
     app.run(move |cx| {
-            // Quitting (⌘Q, a menu, the tray, logging out): keep the window
-            // as it is now, not as it was at the last once-a-second save.
-            cx.on_app_quit(|cx| {
-                remember_front_window(cx);
-                async {}
-            })
-            .detach();
+        // Quitting (⌘Q, a menu, the tray, logging out): keep the window
+        // as it is now, not as it was at the last once-a-second save.
+        cx.on_app_quit(|cx| {
+            remember_front_window(cx);
+            async {}
+        })
+        .detach();
+        #[cfg(target_os = "macos")]
+        mac::set_app_icon();
+        #[cfg(target_os = "macos")]
+        app_menu::install(cx);
+        gpui_component::init(cx);
+        match settings::get().theme {
+            Theme::Dark => palette::apply(ThemeMode::Dark, None, cx),
+            Theme::Light => palette::apply(ThemeMode::Light, None, cx),
+            Theme::System => palette::follow_system(None, cx),
+        }
+        cx.set_global(Windows::default());
+        // Quitting is decided below, not by gpui (which quits when the
+        // last window closes).
+        cx.set_quit_mode(QuitMode::Explicit);
+        // Closing the last window quits, unless Spotty keeps running in
+        // the notification area.
+        cx.on_window_closed(move |cx, id| {
             #[cfg(target_os = "macos")]
-            mac::set_app_icon();
-            #[cfg(target_os = "macos")]
-            app_menu::install(cx);
-            gpui_component::init(cx);
-            match settings::get().theme {
-                Theme::Dark => palette::apply(ThemeMode::Dark, None, cx),
-                Theme::Light => palette::apply(ThemeMode::Light, None, cx),
-                Theme::System => palette::follow_system(None, cx),
+            if permission::closed(id, cx) {
+                return;
             }
-            cx.set_global(Windows::default());
-            // Quitting is decided below, not by gpui (which quits when the
-            // last window closes).
-            cx.set_quit_mode(QuitMode::Explicit);
-            // Closing the last window quits, unless Spotty keeps running in
-            // the notification area.
-            cx.on_window_closed(move |cx, id| {
-                #[cfg(target_os = "macos")]
-                if permission::closed(id, cx) {
-                    return;
+            cx.global_mut::<Windows>().0.retain(|(h, v)| h.window_id() != id && v.upgrade().is_some());
+            if cx.windows().is_empty() {
+                if in_tray && settings::get().background {
+                    log("last window closed: still running in the background");
+                } else {
+                    log("last window closed");
+                    quit(cx);
                 }
-                cx.global_mut::<Windows>()
-                    .0
-                    .retain(|(h, v)| h.window_id() != id && v.upgrade().is_some());
-                if cx.windows().is_empty() {
-                    if in_tray && settings::get().background {
-                        log("last window closed: still running in the background");
-                    } else {
-                        log("last window closed");
-                        quit(cx);
-                    }
-                }
-            })
-            .detach();
-            #[cfg(any(windows, target_os = "macos"))]
-            if in_tray {
-                let events = tray::start();
-                let shared = shared.clone();
-                cx.spawn(async move |cx| loop {
+            }
+        })
+        .detach();
+        #[cfg(any(windows, target_os = "macos"))]
+        if in_tray {
+            let events = tray::start();
+            let shared = shared.clone();
+            cx.spawn(async move |cx| {
+                loop {
                     cx.background_executor().timer(Duration::from_millis(100)).await;
                     while let Ok(event) = events.try_recv() {
                         let shared = shared.clone();
@@ -1726,19 +1567,20 @@ fn main() {
                             tray::TrayEvent::Quit => quit(cx),
                         });
                     }
-                })
-                .detach();
-            }
-            if need_access {
-                #[cfg(target_os = "macos")]
-                permission::wait(shared, cx);
-            } else if hidden && in_tray {
-                log("started in the background");
-            } else {
-                open_main_window(shared, cx);
-            }
-            cx.activate(true);
-        });
+                }
+            })
+            .detach();
+        }
+        if need_access {
+            #[cfg(target_os = "macos")]
+            permission::wait(shared, cx);
+        } else if hidden && in_tray {
+            log("started in the background");
+        } else {
+            open_main_window(shared, cx);
+        }
+        cx.activate(true);
+    });
     #[cfg(any(windows, target_os = "macos"))]
     tray::stop();
     log("exit");
@@ -1812,11 +1654,8 @@ fn picked_drives() -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
     #[cfg(windows)]
     {
         let picked = settings::get().drives;
-        let roots: Vec<PathBuf> = spotty_index::local_drives()
-            .into_iter()
-            .filter(|d| picked.contains(&d.letter))
-            .map(|d| d.root)
-            .collect();
+        let roots: Vec<PathBuf> =
+            spotty_index::local_drives().into_iter().filter(|d| picked.contains(&d.letter)).map(|d| d.root).collect();
         (!roots.is_empty()).then_some((roots, Vec::new()))
     }
     #[cfg(not(windows))]
@@ -1874,11 +1713,7 @@ fn show_window(shared: Shared, cx: &mut App) {
 /// The first window: the tabs, place and details pane of last time.
 fn open_main_window(shared: Shared, cx: &mut App) {
     let saved = settings::get();
-    let seeds: Vec<TabSeed> = saved
-        .tabs
-        .iter()
-        .map(|t| TabSeed { query: t.query.clone(), sort: t.sort })
-        .collect();
+    let seeds: Vec<TabSeed> = saved.tabs.iter().map(|t| TabSeed { query: t.query.clone(), sort: t.sort }).collect();
     let bounds = saved.window.and_then(|w| restored_bounds(w, cx));
     let (active, details) = (saved.active_tab, saved.details);
     let opening = open_spotty_window(shared, seeds, bounds, cx);
@@ -1888,12 +1723,8 @@ fn open_main_window(shared: Shared, cx: &mut App) {
             let handle: AnyWindowHandle = handle.into();
             handle
                 .update(cx, |_, window, cx| {
-                    let view = cx
-                        .global::<Windows>()
-                        .0
-                        .iter()
-                        .find(|(h, _)| *h == handle)
-                        .and_then(|(_, v)| v.upgrade());
+                    let view =
+                        cx.global::<Windows>().0.iter().find(|(h, _)| *h == handle).and_then(|(_, v)| v.upgrade());
                     if let Some(view) = view {
                         view.update(cx, |v, cx| {
                             v.show_details = details;
@@ -1916,13 +1747,7 @@ fn open_main_window(shared: Shared, cx: &mut App) {
 fn restored_bounds(w: Placement, cx: &App) -> Option<WindowBounds> {
     let bounds = Bounds::new(point(px(w.x), px(w.y)), size(px(w.width.max(480.)), px(w.height.max(320.))));
     let visible = cx.displays().iter().any(|d| d.bounds().intersects(&bounds));
-    visible.then(|| {
-        if w.maximized {
-            WindowBounds::Maximized(bounds)
-        } else {
-            WindowBounds::Windowed(bounds)
-        }
-    })
+    visible.then_some(if w.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) })
 }
 
 /// Opens a Spotty window with the given tabs (or one empty tab), at `bounds`
@@ -1933,24 +1758,18 @@ fn open_spotty_window(
     bounds: Option<WindowBounds>,
     cx: &mut App,
 ) -> Task<gpui::Result<WindowHandle<Root>>> {
-    let bounds = bounds.unwrap_or_else(|| {
-        WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(770.)), cx))
-    });
+    let bounds =
+        bounds.unwrap_or_else(|| WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(770.)), cx)));
     cx.open_window(
         WindowOptions {
             window_bounds: Some(bounds),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Spotty".into()),
-                ..Default::default()
-            }),
+            titlebar: Some(TitlebarOptions { title: Some("Spotty".into()), ..Default::default() }),
             ..Default::default()
         },
         move |window, cx| {
             let view = cx.new(|cx| Spotty::new(shared, seeds, window, cx));
             let handle = window.window_handle();
-            cx.global_mut::<Windows>()
-                .0
-                .push((handle, view.downgrade()));
+            cx.global_mut::<Windows>().0.push((handle, view.downgrade()));
             cx.new(|cx| Root::new(view, window, cx))
         },
     )
@@ -1985,17 +1804,10 @@ fn log_panics() {
         let trace = std::backtrace::Backtrace::force_capture();
         let line = format!(
             "{:?} {info}\n{trace}\n",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0)
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
         );
         use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("crash.log"))
-        {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("crash.log")) {
             let _ = f.write_all(line.as_bytes());
         }
         default(info);
@@ -2021,13 +1833,9 @@ pub(crate) fn log(msg: &str) {
     let Some(dir) = dirs_local().map(|d| d.join("Logs")) else { return };
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("spotty.log");
-    let mut lines: Vec<String> = std::fs::read_to_string(&path)
-        .map(|s| s.lines().map(str::to_owned).collect())
-        .unwrap_or_default();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let mut lines: Vec<String> =
+        std::fs::read_to_string(&path).map(|s| s.lines().map(str::to_owned).collect()).unwrap_or_default();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     lines.push(format!("{now} [{}] {msg}", std::process::id()));
     let skip = lines.len().saturating_sub(200);
     let _ = std::fs::write(&path, lines[skip..].join("\n") + "\n");

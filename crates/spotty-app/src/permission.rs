@@ -155,9 +155,7 @@ fn open_settings() {
 /// The app bundle Spotty runs from, if it does.
 fn bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    exe.ancestors()
-        .find(|p| p.extension().is_some_and(|e| e == "app"))
-        .map(Path::to_path_buf)
+    exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)
 }
 
 /// The app to turn on in the list: Spotty, or the terminal it was started

@@ -37,11 +37,7 @@ impl Lang {
 
     /// From a locale name such as "ko-KR", "en_US.UTF-8" or "zh-Hans-CN".
     pub fn from_locale(name: &str) -> Option<Lang> {
-        let primary = name
-            .split(['-', '_', '.'])
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let primary = name.split(['-', '_', '.']).next().unwrap_or("").to_ascii_lowercase();
         match primary.as_str() {
             "ko" => Some(Lang::Ko),
             "en" => Some(Lang::En),
@@ -62,9 +58,7 @@ pub fn lang() -> Lang {
 /// else English.
 pub fn init() {
     let saved = crate::settings::get().lang.and_then(|s| Lang::from_locale(&s));
-    let lang = saved
-        .or_else(|| system_locale().and_then(|l| Lang::from_locale(&l)))
-        .unwrap_or(Lang::En);
+    let lang = saved.or_else(|| system_locale().and_then(|l| Lang::from_locale(&l))).unwrap_or(Lang::En);
     store(lang);
 }
 

@@ -3,9 +3,11 @@
 <h1 align="center">Spotty</h1>
 
 <p align="center">
+  <a href="https://github.com/wonkyungup/spotty/actions/workflows/ci.yml"><img src="https://github.com/wonkyungup/spotty/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/wonkyungup/spotty/releases/latest"><img src="https://img.shields.io/github/v/release/wonkyungup/spotty" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 | 11">
   <img src="https://img.shields.io/badge/macOS-APFS-000000" alt="macOS">
-  <img src="https://img.shields.io/badge/Rust-1.85%2B-B7410E" alt="Rust 1.85+">
+  <img src="https://img.shields.io/badge/Rust-1.91%2B-B7410E" alt="Rust 1.91+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-3DA639" alt="GPL-3.0-or-later"></a>
 </p>
 
@@ -172,7 +174,7 @@ Download from [Releases](https://github.com/wonkyungup/spotty/releases):
 Or build from source:
 
 ```sh
-# Rust 1.85 or newer (https://rustup.rs)
+# Rust 1.91 or newer (https://rustup.rs)
 git clone https://github.com/wonkyungup/spotty
 cd spotty
 cargo build --release

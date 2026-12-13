@@ -168,11 +168,8 @@ pub(crate) fn save(idx: &Index, path: &Path) -> io::Result<()> {
         w.write_all(&e.modified.to_le_bytes())?;
     }
 
-    let volumes: Vec<&Volume> = idx
-        .volumes
-        .iter()
-        .filter(|v| saved_roots.contains(&v.root) && keep[v.root as usize])
-        .collect();
+    let volumes: Vec<&Volume> =
+        idx.volumes.iter().filter(|v| saved_roots.contains(&v.root) && keep[v.root as usize]).collect();
     w.write_all(&(volumes.len() as u32).to_le_bytes())?;
     for v in volumes {
         write_volume(&mut w, v, map)?;
@@ -360,7 +357,7 @@ impl Reader {
         while left > 0 {
             let n = left.min(chunk.len() / 4);
             self.0.read_exact(&mut chunk[..n * 4]).map_err(|_| bad())?;
-            out.extend(chunk[..n * 4].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())));
+            out.extend(chunk[..n * 4].as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)));
             left -= n;
         }
         Ok(out)

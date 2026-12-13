@@ -40,13 +40,7 @@ impl Hotkey {
     /// The combination just pressed, if it can be a global hotkey.
     pub fn from_keystroke(ks: &Keystroke) -> Option<Hotkey> {
         let m = &ks.modifiers;
-        let h = Hotkey {
-            ctrl: m.control,
-            alt: m.alt,
-            shift: m.shift,
-            win: m.platform,
-            key: ks.key.to_lowercase(),
-        };
+        let h = Hotkey { ctrl: m.control, alt: m.alt, shift: m.shift, win: m.platform, key: ks.key.to_lowercase() };
         h.usable().then_some(h)
     }
 
@@ -71,8 +65,8 @@ impl Hotkey {
         ];
         const DIGITS: [u32; 10] = [0x1D, 0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19];
         const F_KEYS: [u32; 20] = [
-            0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A,
-            0x40, 0x4F, 0x50, 0x5A,
+            0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F,
+            0x50, 0x5A,
         ];
         let k = self.key.as_str();
         let mut chars = k.chars();

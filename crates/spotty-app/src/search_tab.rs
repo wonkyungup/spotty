@@ -111,15 +111,9 @@ impl SearchTab {
         }
     }
 
-    pub fn from_seed(
-        index: Arc<RwLock<Index>>,
-        seed: TabSeed,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn from_seed(index: Arc<RwLock<Index>>, seed: TabSeed, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut tab = Self::new(index, window, cx);
-        tab.table
-            .update(cx, |t, _| t.delegate_mut().sort = seed.sort);
+        tab.table.update(cx, |t, _| t.delegate_mut().sort = seed.sort);
         let (chips, text) = chips::split(&seed.query);
         tab.chips = chips;
         tab.input.update(cx, |i, cx| i.set_value(text, window, cx));
@@ -129,10 +123,7 @@ impl SearchTab {
     }
 
     pub fn seed(&self, cx: &App) -> TabSeed {
-        TabSeed {
-            query: self.query.clone(),
-            sort: self.sort(cx),
-        }
+        TabSeed { query: self.query.clone(), sort: self.sort(cx) }
     }
 
     fn text(&self, cx: &App) -> String {
@@ -258,11 +249,7 @@ impl SearchTab {
     /// Tab title: the query, or "All files" when empty.
     pub fn title(&self) -> SharedString {
         let q = self.query.trim();
-        if q.is_empty() {
-            crate::i18n::t().all_files.into()
-        } else {
-            q.to_string().into()
-        }
+        if q.is_empty() { crate::i18n::t().all_files.into() } else { q.to_string().into() }
     }
 
     pub fn result_count(&self, cx: &App) -> usize {
@@ -435,8 +422,7 @@ impl SearchTab {
             return;
         }
         // Outside any update: the menu runs its own message loop.
-        cx.spawn(async move |_, _| crate::shell_menu(&paths))
-            .detach();
+        cx.spawn(async move |_, _| crate::shell_menu(&paths)).detach();
     }
 
     pub fn open_selected(&mut self, reveal: bool, cx: &mut Context<Self>) {

@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use objc2::rc::Retained;
 use objc2::runtime::NSObject;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSApplication, NSEvent, NSImage, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSWorkspace};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSImage, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSWorkspace,
+};
 use objc2_foundation::{NSArray, NSData, NSFileManager, NSObjectProtocol, NSSize, NSString, NSURL};
 
 use crate::i18n::t;

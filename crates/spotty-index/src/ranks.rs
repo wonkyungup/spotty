@@ -43,9 +43,8 @@ impl Ranks {
         }
 
         // Folders grouped under their parent, siblings in name order.
-        let mut dirs: Vec<EntryId> = (0..n as EntryId)
-            .filter(|&i| entries[i as usize].is_dir() && !entries[i as usize].deleted())
-            .collect();
+        let mut dirs: Vec<EntryId> =
+            (0..n as EntryId).filter(|&i| entries[i as usize].is_dir() && !entries[i as usize].deleted()).collect();
         dirs.par_sort_by_key(|&d| ((entries[d as usize].parent as u64) << 32) | name[d as usize] as u64);
         let mut first = vec![u32::MAX; n];
         let mut count = vec![0u32; n];
@@ -119,11 +118,7 @@ impl Index {
             // Added or renamed since the build: find where it would go.
             _ => {
                 let e = &self.entries[id as usize];
-                self.ranks
-                    .by_name
-                    .partition_point(|&o| self.cmp_names(&self.entries[o as usize], e).is_lt())
-                    as u64
-                    * 2
+                self.ranks.by_name.partition_point(|&o| self.cmp_names(&self.entries[o as usize], e).is_lt()) as u64 * 2
             }
         }
     }
@@ -169,8 +164,7 @@ impl Index {
 
     /// Sorts ids in place by one column; ties go by name.
     pub fn sort(&self, ids: &mut [EntryId], key: SortKey, descending: bool) {
-        let mut keyed: Vec<(u128, EntryId)> =
-            ids.par_iter().map(|&id| (self.sort_key(id, key), id)).collect();
+        let mut keyed: Vec<(u128, EntryId)> = ids.par_iter().map(|&id| (self.sort_key(id, key), id)).collect();
         if descending {
             keyed.par_sort_unstable_by(|a, b| b.cmp(a));
         } else {
