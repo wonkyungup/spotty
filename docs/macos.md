@@ -7,7 +7,7 @@ Spotty is not signed with an Apple Developer ID yet, so macOS asks you to confir
 
 ## 1. Install
 
-**From a release:** download `Spotty.app` (zipped) from the [Releases page](https://github.com/wonkyungup/spotty/releases), unzip it, and drag **Spotty** into **Applications**.
+**From a release:** download `Spotty-<version>.dmg` from the [Releases page](https://github.com/wonkyungup/spotty/releases), open it, and drag **Spotty** onto the **Applications** folder next to it. Then eject the disk image.
 
 **From source:**
 

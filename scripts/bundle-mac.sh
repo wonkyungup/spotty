@@ -4,16 +4,20 @@
 #
 #   scripts/bundle-mac.sh              -> target/release/Spotty.app
 #   scripts/bundle-mac.sh --universal  -> the same, for Apple silicon and Intel
+#   scripts/bundle-mac.sh --dmg        -> also target/release/Spotty-<version>.dmg
 #   scripts/bundle-mac.sh --install    -> also copies it to /Applications
+# Options combine: --universal --dmg is what a release ships.
 set -eu
 
 cd "$(dirname "$0")/.."
 
 UNIVERSAL=no
+DMG=no
 INSTALL=no
 for arg in "$@"; do
     case "$arg" in
         --universal) UNIVERSAL=yes ;;
+        --dmg) DMG=yes ;;
         --install) INSTALL=yes ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
@@ -77,6 +81,18 @@ EOF
 codesign --force --deep --sign - "$APP"
 
 echo "Built $APP"
+if [ "$DMG" = yes ]; then
+    # The app next to a link to Applications: drag one onto the other.
+    STAGE=target/release/dmg
+    IMAGE="target/release/Spotty-$VERSION.dmg"
+    rm -rf "$STAGE" "$IMAGE"
+    mkdir -p "$STAGE"
+    cp -R "$APP" "$STAGE/"
+    ln -s /Applications "$STAGE/Applications"
+    hdiutil create -volname Spotty -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$IMAGE"
+    rm -rf "$STAGE"
+    echo "Built $IMAGE"
+fi
 if [ "$INSTALL" = yes ]; then
     rm -rf /Applications/Spotty.app
     cp -R "$APP" /Applications/
