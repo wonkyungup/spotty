@@ -1554,6 +1554,26 @@ fn main() {
     spotty_index::set_logger(log);
     i18n::init();
     let all: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    // For the installer, which runs as administrator: set up (or take away)
+    // the scheduled task, so the first start needs no UAC prompt, then exit.
+    #[cfg(windows)]
+    for (flag, register) in [("--register-task", true), ("--unregister-task", false)] {
+        if all.iter().any(|a| a == flag) {
+            let ok = if register {
+                win::register_task()
+            } else {
+                // Only what starts this copy: another one (a portable copy,
+                // a build) keeps its own. Starting at sign-in goes too, as it
+                // would start a removed program.
+                if tray::autostart_is_this() {
+                    tray::set_autostart(false);
+                }
+                !win::task_registered() || win::unregister_task()
+            };
+            log(&format!("{flag}: {ok}"));
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+    }
     // `--background`: start in the notification area (menu bar), with no window.
     #[cfg(any(windows, target_os = "macos"))]
     let background_flag = all.iter().any(|a| a == tray::BACKGROUND_FLAG);

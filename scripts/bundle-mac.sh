@@ -2,19 +2,44 @@
 # Builds Spotty and wraps it in Spotty.app, so it starts like any Mac app
 # (from Finder, Launchpad or the Dock) instead of in a Terminal window.
 #
-#   scripts/bundle-mac.sh            -> target/release/Spotty.app
-#   scripts/bundle-mac.sh --install  -> also copies it to /Applications
+#   scripts/bundle-mac.sh              -> target/release/Spotty.app
+#   scripts/bundle-mac.sh --universal  -> the same, for Apple silicon and Intel
+#   scripts/bundle-mac.sh --install    -> also copies it to /Applications
 set -eu
 
 cd "$(dirname "$0")/.."
-cargo build --release -p spotty-app
+
+UNIVERSAL=no
+INSTALL=no
+for arg in "$@"; do
+    case "$arg" in
+        --universal) UNIVERSAL=yes ;;
+        --install) INSTALL=yes ;;
+        *) echo "unknown option: $arg" >&2; exit 2 ;;
+    esac
+done
+
+if [ "$UNIVERSAL" = yes ]; then
+    # Both halves, joined into one binary.
+    rustup target add aarch64-apple-darwin x86_64-apple-darwin
+    cargo build --release -p spotty-app --target aarch64-apple-darwin
+    cargo build --release -p spotty-app --target x86_64-apple-darwin
+    BIN=target/release/spotty-universal
+    mkdir -p target/release
+    lipo -create -output "$BIN" \
+        target/aarch64-apple-darwin/release/spotty \
+        target/x86_64-apple-darwin/release/spotty
+else
+    cargo build --release -p spotty-app
+    BIN=target/release/spotty
+fi
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 APP=target/release/Spotty.app
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/spotty "$APP/Contents/MacOS/Spotty"
+cp "$BIN" "$APP/Contents/MacOS/Spotty"
 cp crates/spotty-app/assets/spotty.icns "$APP/Contents/Resources/Spotty.icns"
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -52,7 +77,7 @@ EOF
 codesign --force --deep --sign - "$APP"
 
 echo "Built $APP"
-if [ "${1:-}" = "--install" ]; then
+if [ "$INSTALL" = yes ]; then
     rm -rf /Applications/Spotty.app
     cp -R "$APP" /Applications/
     echo "Installed /Applications/Spotty.app"

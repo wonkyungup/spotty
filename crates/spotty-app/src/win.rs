@@ -86,7 +86,7 @@ pub fn task_registered() -> bool {
 
 /// What a console program printed: UTF-8, or else the console code page
 /// (CP949 on Korean Windows), so a path like "dog발" reads back the same.
-fn console_text(bytes: &[u8]) -> String {
+pub(crate) fn console_text(bytes: &[u8]) -> String {
     use windows::Win32::Globalization::{CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_string();
@@ -153,6 +153,12 @@ pub fn register_task() -> bool {
     .is_some_and(|o| o.status.success());
     std::fs::remove_file(&file).ok();
     ok
+}
+
+/// Removes the task. Needs administrator rights. True if it is gone.
+pub fn unregister_task() -> bool {
+    let gone = || schtasks(&["/Query", "/TN", TASK_NAME]).is_none_or(|o| !o.status.success());
+    gone() || (schtasks(&["/Delete", "/TN", TASK_NAME, "/F"]).is_some_and(|o| o.status.success()) && gone())
 }
 
 fn xml_escape(s: &str) -> String {

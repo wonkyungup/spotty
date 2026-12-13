@@ -1,0 +1,112 @@
+# Builds Spotty for Windows and macOS.
+#
+# Pushing a tag like v1.0.0 publishes a GitHub release with:
+#   Spotty-Setup-<version>.exe        Windows installer
+#   Spotty-<version>-windows-x64.zip  Windows, portable (spotty.exe alone)
+#   Spotty-<version>-macos.zip        macOS app, Apple silicon and Intel
+# Run by hand (Actions -> Release -> Run workflow), it only builds: the files
+# are attached to the run, and nothing is published.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Read the version, and check the tag matches it
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match the version in Cargo.toml ($version)"
+            exit 1
+          fi
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p spotty-app
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path target\release\spotty.exe, LICENSE -DestinationPath "dist\Spotty-$env:VERSION-windows-x64.zip"
+      - name: Installer
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc /Q "/DAppVersion=$env:VERSION" installer\spotty.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "target\installer\Spotty-Setup-$env:VERSION.exe" dist\
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Metal toolchain
+        # gpui compiles its shaders with it; newer Xcode leaves it out.
+        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+      - name: Build Spotty.app (Apple silicon and Intel)
+        run: sh scripts/bundle-mac.sh --universal
+      - name: Zip
+        run: |
+          lipo -archs target/release/Spotty.app/Contents/MacOS/Spotty
+          mkdir -p dist
+          ditto -c -k --keepParent target/release/Spotty.app "dist/Spotty-$VERSION-macos.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [version, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Spotty ${{ needs.version.outputs.version }}
+          generate_release_notes: true
+          files: dist/*

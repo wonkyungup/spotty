@@ -367,7 +367,24 @@ pub fn autostart_enabled() -> bool {
     reg(&["query", RUN_KEY, "/v", "Spotty"])
 }
 
-fn set_autostart(on: bool) {
+/// True if the sign-in entry starts this very program (not another copy).
+pub fn autostart_is_this() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(exe) = std::env::current_exe() else { return false };
+    std::process::Command::new("reg")
+        .args(["query", RUN_KEY, "/v", "Spotty"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .is_ok_and(|o| {
+            o.status.success()
+                && crate::win::console_text(&o.stdout)
+                    .to_lowercase()
+                    .contains(&exe.to_string_lossy().to_lowercase())
+        })
+}
+
+pub fn set_autostart(on: bool) {
     let done = if on {
         let Ok(exe) = std::env::current_exe() else { return };
         let command = format!("\"{}\" {BACKGROUND_FLAG}", exe.display());

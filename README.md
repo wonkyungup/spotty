@@ -159,7 +159,15 @@ The index holds only file **names, paths, sizes and dates**, never file contents
 
 ## Installing
 
-There are no release builds yet; please build from source.
+Download from [Releases](https://github.com/wonkyungup/spotty/releases):
+
+| File | For |
+|---|---|
+| `Spotty-Setup-<version>.exe` | **Windows, installed.** One UAC prompt while installing; Spotty then starts as administrator without one. Removed from Settings → Apps, which also takes away its scheduled task and asks whether to delete its settings. |
+| `Spotty-<version>-windows-x64.zip` | Windows, portable: `spotty.exe` alone, run from anywhere. |
+| `Spotty-<version>-macos.zip` | macOS 11 or newer, Apple silicon and Intel. Unzip and move `Spotty.app` to Applications; see the [macOS guide](docs/macos.md) for the first launch. |
+
+Or build from source:
 
 ```sh
 # Rust 1.85 or newer (https://rustup.rs)
@@ -169,7 +177,7 @@ cargo build --release
 # The program: target\release\spotty.exe (Windows), target/release/spotty (macOS)
 ```
 
-On macOS, see the [macOS guide](docs/macos.md) for installing and the first launch. Building needs the Xcode command line tools and the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`). To get an app that starts from Finder, Launchpad or the Dock like any other, build it with `scripts/bundle-mac.sh` (it makes `target/release/Spotty.app`; add `--install` to copy it to `/Applications`), then give **Spotty** Full Disk Access when it asks.
+On macOS, see the [macOS guide](docs/macos.md) for installing and the first launch. Building needs the Xcode command line tools and the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`). To get an app that starts from Finder, Launchpad or the Dock like any other, build it with `scripts/bundle-mac.sh` (it makes `target/release/Spotty.app`; add `--install` to copy it to `/Applications`, `--universal` for one app that runs on Apple silicon and Intel), then give **Spotty** Full Disk Access when it asks.
 
 To index only certain folders, pass them as arguments: `spotty.exe D:\Projects` (a copy started this way does not stay in the background).
 
@@ -233,7 +241,7 @@ cargo test --release -p spotty-index whole_disk -- --ignored --nocapture
 ## Roadmap
 
 - macOS: file icons, choosing volumes
-- Release builds and code signing (a Homebrew tap for macOS)
+- Code signing (Windows through SignPath; a Developer ID and a Homebrew tap for macOS)
 - Drives plugged in while Spotty runs: they appear in the drive button's list, but a drive that was searched and is unplugged is only dropped on the next start
 
 ## License
