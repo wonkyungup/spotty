@@ -67,10 +67,6 @@ Spotty keeps the **name of every file and folder on your drives** in memory and 
 
 For example `invoice ext:pdf path:downloads`, or `ext:mp4 size:>1gb dm:<2025` for big old videos.
 
-Names are matched as they are typed: on macOS, which often keeps Korean and accented names decomposed (`발` as ㅂ + ㅏ + ㄹ), Spotty composes them, so `dog발` finds a folder named so in Finder.
-
-Korean works too: `크기:>100mb`, `날짜:오늘`, `날짜:어제`, `날짜:7일`, `날짜:2주`, `날짜:3개월`, `날짜:1년`, `종류:사진`, `종류:문서`, `유형:폴더`. Dates are in local time.
-
 ### Results
 - Columns: Name · Path · Date modified · Type · Size.
 - **Click a column header to sort**, and click again to reverse. Sorting 1.6M entries is instant.
