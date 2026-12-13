@@ -63,7 +63,8 @@ struct Shared {
     progress: Arc<ScanProgress>,
     /// What is scanned, for scanning again; changes when drives are picked.
     roots: Arc<RwLock<Vec<PathBuf>>>,
-    /// Whole drives (no folders given): the drives can be picked.
+    /// Whole drives (no folders given): the drives can be picked (Windows).
+    #[cfg_attr(not(windows), allow(dead_code))]
     drive_mode: bool,
     excluded: Vec<PathBuf>,
     /// Command-line arguments, for starting again as administrator.
@@ -322,9 +323,9 @@ impl Spotty {
             self.follow_pointer(Some(at), window, cx);
             return;
         }
-        let screen = window.bounds().origin + pos;
         // The first tab is drawn at (6, 5) in a window.
-        let client = screen - grab - point(px(6.), px(5.));
+        #[cfg(windows)]
+        let client = window.bounds().origin + pos - grab - point(px(6.), px(5.));
         let size = window.bounds().size;
         let seed = self.take_tab(ix, window, cx);
         let shared = self.shared.clone();
