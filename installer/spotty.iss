@@ -62,17 +62,23 @@ UsedUserAreasWarning=no
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
+; Inno Setup ships Chinese only as an unofficial translation, kept here
+; (from jrsoftware/issrc, tag is-6_7_4, Files/Languages/Unofficial).
+Name: "zh"; MessagesFile: "languages\ChineseSimplified.isl"
 
 [CustomMessages]
 en.StartAtSignIn=Start Spotty when I sign in to Windows
 ko.StartAtSignIn=Windows에 로그인할 때 Spotty 시작
 ja.StartAtSignIn=Windows へのサインイン時に Spotty を起動する
+zh.StartAtSignIn=登录 Windows 时启动 Spotty
 en.SettingUp=Setting up Spotty to start as administrator...
 ko.SettingUp=Spotty가 관리자 권한으로 시작되도록 설정하는 중...
 ja.SettingUp=Spotty を管理者として起動するよう設定しています...
+zh.SettingUp=正在将 Spotty 设置为以管理员身份启动...
 en.DeleteData=Also delete Spotty's settings and saved index?%n%n%1
 ko.DeleteData=Spotty의 설정과 저장된 인덱스도 삭제할까요?%n%n%1
 ja.DeleteData=Spotty の設定と保存されたインデックスも削除しますか?%n%n%1
+zh.DeleteData=是否同时删除 Spotty 的设置和已保存的索引?%n%n%1
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
