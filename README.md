@@ -181,7 +181,6 @@ Measured on real disks with release builds, nothing else using the disk.
 
 | | Windows | macOS |
 |---|---|---|
-| Machine | Intel Core i5-12400F, 32 GB, Windows 11 Pro | Mac mini, Apple M2 Pro, 16 GB, macOS 27.2 |
 | Disk | NVMe SSD (Crucial P3), the C: drive | APFS SSD, the whole disk |
 | Files and folders | **1.6 million** | **1.74 million** |
 | First index | **5.8 s** (reading the MFT) | **10.5 s** (`getattrlistbulk`, in parallel) |
