@@ -2,8 +2,23 @@
 
 <h1 align="center">Spotty</h1>
 
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 | 11">
+  <img src="https://img.shields.io/badge/macOS-APFS-000000" alt="macOS">
+  <img src="https://img.shields.io/badge/Rust-1.85%2B-B7410E" alt="Rust 1.85+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-3DA639" alt="GPL-3.0-or-later"></a>
+</p>
+
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#keyboard-shortcuts">Shortcuts</a> ·
+  <a href="#installing">Installing</a> ·
+  <a href="#performance">Performance</a> ·
+  <a href="docs/macos.md">macOS guide</a>
+</p>
+
 **Find any file on your drives by name, as fast as you can type.**
-Spotty indexes the 1.6 million files on a typical C: drive (or a Mac's whole disk) in seconds, then filters them on every keystroke.
+Spotty indexes the 1.6 million files on a typical C: drive in about 6 seconds (a Mac's whole disk in about 10), then filters them on every keystroke.
 
 - Platforms: **Windows 10/11** (NTFS drives) and **macOS** (APFS). The search, filters, results and settings are the same on both; only how the disk is read and the system integration differ. **On a Mac, start with the [macOS guide](docs/macos.md)**: opening an unsigned app the first time and granting Full Disk Access.
 - License: [GPL-3.0-or-later](LICENSE)
@@ -15,12 +30,12 @@ Spotty indexes the 1.6 million files on a typical C: drive (or a Mac's whole dis
 File Explorer search is slow, and Windows Search only covers the folders it has indexed. On a Mac, Spotlight skips much of the disk and `find` takes its time.
 Spotty keeps the **name of every file and folder on your drives** in memory and narrows the list down while you type.
 
-- **Fast indexing**: on Windows, reads the NTFS Master File Table (MFT) directly, so the whole C: drive (about 1.6M entries) is indexed in 6–7 seconds. On macOS, reads folders in parallel with `getattrlistbulk`: the whole disk (about 1.7M entries) in about 10 seconds.
+- **Fast indexing**: on Windows, reads the NTFS Master File Table (MFT) directly, so the whole C: drive (about 1.6M entries) is indexed in about 6 seconds. On macOS, reads folders in parallel with `getattrlistbulk`: the whole disk (about 1.7M entries) in about 10 seconds.
 - **Your drives, your choice** (Windows): the system drive (C:) to begin with. The drive button in the toolbar lists the machine's fixed disks and USB drives by name, as Explorer does; tick the ones to search, all in one list. NTFS drives are read through their MFT; others (FAT, exFAT) are walked folder by folder.
 - **Instant restarts**: the index is saved to disk, so from the second launch on the list appears in under a second. A drive that changed too much while Spotty was closed, or was just plugged in, is read again in the background while the others are already searchable.
-- **Live updates**: files you create, delete or rename show up within about a second, by following the NTFS change journal (USN Journal) on Windows and FSEvents on macOS. Only what changed is put into the results, so even a build writing thousands of files costs little. On macOS, changes made while Spotty was closed are caught up from FSEvents' history on the next launch.
+- **Live updates**: files you create, delete or rename show up at once on Windows (well under a tenth of a second) and within about a second on macOS, by following the NTFS change journal (USN Journal) on Windows and FSEvents on macOS. Only what changed is put into the results, so even a build writing thousands of files costs little. On macOS, changes made while Spotty was closed are caught up from FSEvents' history on the next launch.
 - **Steady**: the change journal also reports changes to a drive's root folder; those never move it, so the index cannot loop. Settings are written aside and swapped in, so they survive the app being ended mid-write.
-- **Light on memory**: about 140 MB in Task Manager for 1.6M files (about 180 MB on macOS for 1.7M). Every name is kept in one string, with no lowercase copies (case is ignored while comparing), and each entry takes 24 bytes.
+- **Light on memory**: about 170 MB in Task Manager for 1.6M files (about 180 MB on macOS for 1.7M). Every name is kept in one string, with no lowercase copies (case is ignored while comparing), and each entry takes 24 bytes.
 - **Smooth UI**: drawn on the GPU with [gpui](https://github.com/zed-industries/zed) and a virtual list, so millions of rows scroll and sort without stutter.
 
 ## Features
@@ -120,7 +135,7 @@ Korean works too: `크기:>100mb`, `날짜:오늘`, `날짜:어제`, `날짜:7�
 Reading the MFT and following the change journal require **administrator rights**.
 
 - On the **first launch, Windows shows a UAC prompt once**. If you allow it, Spotty registers a **Task Scheduler task named "Spotty"**, and from then on it starts with administrator rights without a prompt.
-- If you decline, Spotty walks folders one by one with normal rights instead. Indexing is much slower (a minute or more for the whole C: drive) and **there are no live updates**. You can switch at any time with **Restart as administrator** in the status bar.
+- If you decline, Spotty walks folders one by one with normal rights instead. Indexing is slower (about 13 seconds for the whole C: drive when Windows has the folders cached, up to a minute or more right after a reboot) and **there are no live updates**. You can switch at any time with **Restart as administrator** in the status bar.
 - To remove the task: `schtasks /Delete /TN Spotty /F` (from an administrator command prompt).
 
 ## Full Disk Access (macOS)
@@ -140,7 +155,7 @@ Everything lives in `%LOCALAPPDATA%\Spotty` on Windows, and in `~/Library/Applic
 | Path | Contents |
 |---|---|
 | `settings.txt` | Language, theme, drives, window, tabs, hotkey and background setting, one `key=value` per line. Safe to edit or delete. |
-| `index.bin` | The saved index of the drives searched (about 70 MB per 1.6M files). Safe to delete; it is rebuilt on the next launch. |
+| `index.bin` | The saved index of the drives searched (about 90 MB per 1.6M files). Safe to delete; it is rebuilt on the next launch. |
 | `Logs\spotty.log` | How each run started and ended (last 200 lines). |
 | `Logs\crash.log` | Written if Spotty crashes. Please attach it when reporting a problem. |
 
@@ -166,30 +181,52 @@ To index only certain folders, pass them as arguments: `spotty.exe D:\Projects` 
 
 ## Performance
 
-Measured on real disks, with release builds. Windows figures are coming.
+Measured on real disks with release builds, nothing else using the disk.
 
-**macOS**: Mac mini, Apple M2 Pro, 16 GB, macOS 27.2, APFS SSD with about 1.74 million files and folders.
+| | Windows | macOS |
+|---|---|---|
+| Machine | Intel Core i5-12400F, 32 GB, Windows 11 Pro | Mac mini, Apple M2 Pro, 16 GB, macOS 27.2 |
+| Disk | NVMe SSD (Crucial P3), the C: drive | APFS SSD, the whole disk |
+| Files and folders | **1.6 million** | **1.74 million** |
+| First index | **5.8 s** (reading the MFT) | **10.5 s** (`getattrlistbulk`, in parallel) |
+| Next launch | **163 ms** | **72 ms** |
+| A new file showing up | **67 ms** (USN change journal) | **about 1 s** (FSEvents) |
+| Memory of the app | about 170 MB | about 180 MB |
 
-| What | Time / size |
-|---|---|
-| First index of the whole disk (`getattrlistbulk`, in parallel) | **10.5 s** for 1,744,199 entries |
-| Sort orders built after it | 126 ms |
-| Next launch: saved index read | **72 ms** (75 MB file) |
-| Saving the index | 69 ms |
-| Catching up after a restart: 1,000 changed folders read again | 83 ms |
-| A new, renamed or deleted file showing up (FSEvents) | about 1 s |
-| Search: everything (empty box) | 10 ms, then 18 ms to sort 1.74M by size |
-| Search: `report` | 5.3 ms (1,796 hits) |
-| Search: `dog발` (Korean, composed) | 3.7 ms |
-| Search: `ext:pdf` | 3.0 ms (1,855 hits) |
-| Search: `size:>1gb` | 1.3 ms |
-| Search: `pdf \| hwp` | 11 ms (3,750 hits) |
-| Search: `*.dmg` (whole-name pattern) | 46 ms |
-| Search: `path:library type:folder` | 101 ms (354,362 hits) |
-| Index in memory | entries 40 MB, names 32 MB, sort orders 20 MB |
-| Memory of the app (Activity Monitor) | about 180 MB steady, about 240 MB at start-up |
+<details>
+<summary><b>Every figure</b></summary>
 
-Searches run on every keystroke, over all entries in parallel; sorting a result list is usually well under a millisecond. To measure on your own Mac: `cargo test --release -p spotty-index whole_disk -- --ignored --nocapture`.
+| What | Windows | macOS |
+|---|---|---|
+| First index | 5.8 s for 1,602,120 entries | 10.5 s for 1,744,199 entries |
+| Sort orders built after it | 367 ms | 126 ms |
+| Next launch: saved index read | 163 ms (93 MB file) | 72 ms (75 MB file) |
+| Saving the index | 199 ms | 69 ms |
+| Catching up after a restart | replayed from the change journal | 83 ms for 1,000 changed folders |
+| Without administrator rights (folders walked one by one) | 13 s for 1,685,629 entries, no live updates | — |
+| Search: everything (empty box) | 29 ms, then 59 ms to sort by size | 10 ms, then 18 ms to sort by size |
+| Search: `report` | 9.6 ms (2,787 hits) | 5.3 ms (1,796 hits) |
+| Search: `dog발` (Korean) | 6.4 ms | 3.7 ms (names composed) |
+| Search: `ext:pdf` | 6.8 ms | 3.0 ms |
+| Search: `size:>1gb` | 3.1 ms | 1.3 ms |
+| Search: `pdf \| hwp` | 12 ms (442 hits) | 11 ms (3,750 hits) |
+| Search: whole-name pattern | `*.dll`: 90 ms (89,033 hits) | `*.dmg`: 46 ms |
+| Search: path and type | `path:windows type:folder`: 241 ms (221,382 hits) | `path:library type:folder`: 101 ms (354,362 hits) |
+| Index in memory | entries 37 MB, names 46 MB, sort orders 18 MB, record ids 6 MB | entries 40 MB, names 32 MB, sort orders 20 MB |
+| Memory of the app | about 170 MB (Task Manager) | about 180 MB steady, 240 MB at start-up (Activity Monitor) |
+
+The walk without administrator rights ran with Windows' folder cache warm; right after a reboot it takes longer.
+
+</details>
+
+Searches run on every keystroke, over all entries in parallel; sorting a result list is usually well under a millisecond. To measure on your own machine:
+
+```sh
+# Windows, from an administrator prompt
+cargo test --release -p spotty-index whole_drive -- --ignored --nocapture
+# macOS
+cargo test --release -p spotty-index whole_disk -- --ignored --nocapture
+```
 
 ## How it is built
 
