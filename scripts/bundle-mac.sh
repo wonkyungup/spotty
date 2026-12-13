@@ -3,12 +3,12 @@
 # (from Finder, Launchpad or the Dock) instead of in a Terminal window.
 #
 #   scripts/bundle-mac.sh              -> target/release/Spotty.app
-#   scripts/bundle-mac.sh --arch intel -> the same, for one chip: apple-silicon or intel
+#   scripts/bundle-mac.sh --arch arm64  -> the same, for one chip: arm64 (Apple silicon) or x64 (Intel)
 #   scripts/bundle-mac.sh --universal  -> the same, for both in one (twice the size)
 #   scripts/bundle-mac.sh --dmg        -> also a disk image, target/release/Spotty-<version>.dmg
 #                                         (Spotty-<version>-macos-<arch>.dmg with --arch)
 #   scripts/bundle-mac.sh --install    -> also copies it to /Applications
-# Options combine: a release ships --arch apple-silicon --dmg and --arch intel --dmg.
+# Options combine: a release ships --arch arm64 --dmg and --arch x64 --dmg.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -19,7 +19,7 @@ DMG=no
 INSTALL=no
 while [ $# -gt 0 ]; do
     case "$1" in
-        --arch) [ $# -ge 2 ] || { echo "--arch takes apple-silicon or intel" >&2; exit 2; }; ARCH=$2; shift ;;
+        --arch) [ $# -ge 2 ] || { echo "--arch takes arm64 or x64" >&2; exit 2; }; ARCH=$2; shift ;;
         --universal) UNIVERSAL=yes ;;
         --dmg) DMG=yes ;;
         --install) INSTALL=yes ;;
@@ -30,9 +30,9 @@ done
 
 case "$ARCH" in
     "") ;;
-    apple-silicon) TARGET=aarch64-apple-darwin ;;
-    intel) TARGET=x86_64-apple-darwin ;;
-    *) echo "--arch takes apple-silicon or intel" >&2; exit 2 ;;
+    arm64) TARGET=aarch64-apple-darwin ;;
+    x64) TARGET=x86_64-apple-darwin ;;
+    *) echo "--arch takes arm64 or x64" >&2; exit 2 ;;
 esac
 
 if [ "$UNIVERSAL" = yes ]; then

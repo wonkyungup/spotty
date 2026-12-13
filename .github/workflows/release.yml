@@ -5,8 +5,8 @@
 #   Spotty-Setup-<version>-arm64.exe           Windows installer, ARM (Snapdragon)
 #   Spotty-<version>-windows-x64.zip           Windows, portable (spotty.exe alone)
 #   Spotty-<version>-windows-arm64.zip         the same, ARM
-#   Spotty-<version>-macos-apple-silicon.dmg   macOS app, M1 and later
-#   Spotty-<version>-macos-intel.dmg           macOS app, Intel Macs
+#   Spotty-<version>-macos-arm64.dmg           macOS app, Apple silicon (M1 and later)
+#   Spotty-<version>-macos-x64.dmg             macOS app, Intel Macs
 # Run by hand (Actions -> Release -> Run workflow), it only builds: the files
 # are attached to the run, and nothing is published.
 name: Release
@@ -90,10 +90,10 @@ jobs:
     strategy:
       matrix:
         include:
-          - arch: apple-silicon
+          - arch: arm64
             target: aarch64-apple-darwin
             lipo: arm64
-          - arch: intel
+          - arch: x64
             target: x86_64-apple-darwin
             lipo: x86_64
     env:
