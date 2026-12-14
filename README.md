@@ -16,7 +16,8 @@
   <a href="#keyboard-shortcuts">Shortcuts</a> ·
   <a href="#installing">Installing</a> ·
   <a href="#performance">Performance</a> ·
-  <a href="docs/macos.md">macOS guide</a>
+  <a href="docs/macos.md">macOS guide</a> ·
+  <a href="#code-signing-policy">Code signing policy</a>
 </p>
 
 **Find any file on your drives by name, as fast as you can type.**
@@ -173,7 +174,7 @@ Download from [Releases](https://github.com/wonkyungup/spotty/releases):
 
 To index only certain folders, pass them as arguments: `spotty.exe D:\Projects` (a copy started this way does not stay in the background).
 
-> The program is not code-signed yet, so Windows SmartScreen may warn you on first launch. On macOS, `Spotty.app` is signed ad hoc, not with a Developer ID.
+> The program is not code-signed yet, so Windows SmartScreen may warn you on first launch (see the [code signing policy](#code-signing-policy)). On macOS, `Spotty.app` is signed ad hoc, not with a Developer ID.
 
 To build it yourself, see [Building from source](#building-from-source).
 
@@ -249,6 +250,27 @@ On macOS, building needs the Xcode command line tools and the Metal toolchain (`
 - macOS: file icons, choosing volumes
 - Code signing (Windows through SignPath; a Developer ID and a Homebrew tap for macOS)
 - Drives plugged in while Spotty runs: they appear in the drive button's list, but a drive that was searched and is unplugged is only dropped on the next start
+
+## Code signing policy
+
+Windows releases are to be signed through SignPath (applied for, not signed yet).
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+Only the files the [Release workflow](.github/workflows/release.yml) builds from this repository on GitHub Actions are signed, and every release is approved by hand before it is.
+
+| Role | Who |
+|---|---|
+| Committers and reviewers | [wonkyungup](https://github.com/wonkyungup) |
+| Approvers | [wonkyungup](https://github.com/wonkyungup) |
+
+Changes from anyone else (pull requests) are reviewed by a committer before they are merged.
+
+### Privacy policy
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+Spotty reads file and folder names on your own drives and keeps its index and settings on your computer; it has no telemetry and does not check for updates.
 
 ## License
 

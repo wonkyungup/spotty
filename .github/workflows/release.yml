@@ -134,5 +134,6 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           name: Spotty ${{ needs.version.outputs.version }}
+          body: "[Code signing policy](https://github.com/${{ github.repository }}#code-signing-policy)"
           generate_release_notes: true
           files: dist/*
