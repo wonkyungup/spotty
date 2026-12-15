@@ -134,6 +134,6 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           name: Spotty ${{ needs.version.outputs.version }}
-          body: "[Code signing policy](https://github.com/${{ github.repository }}#code-signing-policy)"
+          body: "Built by [this workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). Not code-signed yet: if Windows SmartScreen warns, click More info, then Run anyway ([details](${{ github.server_url }}/${{ github.repository }}#code-signing))."
           generate_release_notes: true
           files: dist/*

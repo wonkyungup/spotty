@@ -17,7 +17,7 @@
   <a href="#installing">Installing</a> ·
   <a href="#performance">Performance</a> ·
   <a href="docs/macos.md">macOS guide</a> ·
-  <a href="#code-signing-policy">Code signing policy</a>
+  <a href="#code-signing">Code signing</a>
 </p>
 
 **Find any file on your drives by name, as fast as you can type.**
@@ -174,7 +174,7 @@ Download from [Releases](https://github.com/wonkyungup/spotty/releases):
 
 To index only certain folders, pass them as arguments: `spotty.exe D:\Projects` (a copy started this way does not stay in the background).
 
-> The program is not code-signed yet, so Windows SmartScreen may warn you on first launch (see the [code signing policy](#code-signing-policy)). On macOS, `Spotty.app` is signed ad hoc, not with a Developer ID.
+> The program is not code-signed yet, so Windows SmartScreen may warn you on first launch: click **More info**, then **Run anyway** (see [Code signing](#code-signing)). On macOS, `Spotty.app` is signed ad hoc, not with a Developer ID.
 
 To build it yourself, see [Building from source](#building-from-source).
 
@@ -248,23 +248,16 @@ On macOS, building needs the Xcode command line tools and the Metal toolchain (`
 ## Roadmap
 
 - macOS: file icons, choosing volumes
-- Code signing (Windows through SignPath; a Developer ID and a Homebrew tap for macOS)
+- Code signing (Windows; a Developer ID and a Homebrew tap for macOS)
 - Drives plugged in while Spotty runs: they appear in the drive button's list, but a drive that was searched and is unplugged is only dropped on the next start
 
-## Code signing policy
+## Code signing
 
-Windows releases are to be signed through SignPath (applied for, not signed yet).
+Windows releases are not code-signed yet, so the first time you run the installer or `spotty.exe`, Windows SmartScreen may show **Windows protected your PC**. Click **More info**, then **Run anyway**. On macOS, see the [macOS guide](docs/macos.md).
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+Every file on the [Releases](../../releases) page is built from this repository by the [Release workflow](.github/workflows/release.yml) on GitHub Actions, not on anyone's own machine; each release links to the workflow run that built it.
 
-Only the files the [Release workflow](.github/workflows/release.yml) builds from this repository on GitHub Actions are signed, and every release is approved by hand before it is.
-
-| Role | Who |
-|---|---|
-| Committers and reviewers | [wonkyungup](https://github.com/wonkyungup) |
-| Approvers | [wonkyungup](https://github.com/wonkyungup) |
-
-Changes from anyone else (pull requests) are reviewed by a committer before they are merged.
+Changes from anyone else (pull requests) are reviewed by [wonkyungup](https://github.com/wonkyungup) before they are merged.
 
 ### Privacy policy
 
