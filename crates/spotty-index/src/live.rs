@@ -448,8 +448,13 @@ mod tests {
         assert!(!apply(&index, &[], vec![report(tmp.join("a"), false)]), "nothing in a itself changed");
         assert!(apply(&index, &[], vec![report(tmp.join("a"), true)]));
         assert_eq!(names(&index.read().unwrap(), "y.md").len(), 1);
-        // Nothing to do the second time.
-        assert!(!apply(&index, &[], vec![report(tmp.clone(), true)]));
+        // Then it settles. NTFS updates the time a folder shows in its
+        // parent's listing lazily, so one more pass may still pick it up.
+        assert!(
+            (0..3).any(|_| !apply(&index, &[], vec![report(tmp.clone(), true)])),
+            "reading the same folders again keeps finding changes"
+        );
+        assert_eq!(all(&index.read().unwrap()), all(&scan(&tmp).read().unwrap()));
 
         // Excluded folders are left alone.
         fs::write(tmp.join("fresh/sub/skip.txt"), "s").unwrap();
