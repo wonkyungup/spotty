@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/spotty-index", "crates/spotty-app"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 # The oldest Rust that builds it: notify, through gpui, needs 1.91.
 rust-version = "1.91"
