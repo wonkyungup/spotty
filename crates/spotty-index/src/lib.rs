@@ -13,7 +13,7 @@ use std::cell::RefCell;
 #[cfg(windows)]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, RwLockWriteGuard, TryLockError};
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -500,15 +500,29 @@ pub struct ScanProgress {
     /// Bumped when a new scan starts (see [`rescan`]): results from before
     /// refer to an index that is gone.
     pub epoch: AtomicU64,
+    /// The letter of the drive being read now (as a `u32`), 0 when none is:
+    /// set also while saved drives are already shown and others are read.
+    pub reading: AtomicU32,
 }
 
-/// The roots to scan when none are given: the system drive on Windows
-/// (the user adds others, see [`local_drives`]), the whole disk elsewhere.
+impl ScanProgress {
+    /// The drive being read now, like `C`.
+    pub fn reading(&self) -> Option<char> {
+        char::from_u32(self.reading.load(Ordering::Relaxed)).filter(|&c| c != '\0')
+    }
+}
+
+/// The roots to scan when none are given: every local drive on Windows
+/// (fixed disks and USB drives, see [`local_drives`]), the whole disk
+/// elsewhere.
 pub fn default_roots() -> (Vec<PathBuf>, Vec<PathBuf>) {
     #[cfg(windows)]
     {
-        let system = local_drives().into_iter().find(|d| d.system).map(|d| d.root);
-        (vec![system.unwrap_or_else(|| PathBuf::from("C:\\"))], Vec::new())
+        let mut roots: Vec<PathBuf> = local_drives().into_iter().map(|d| d.root).collect();
+        if roots.is_empty() {
+            roots.push(PathBuf::from("C:\\"));
+        }
+        (roots, Vec::new())
     }
     #[cfg(not(windows))]
     if cfg!(target_os = "macos") {
@@ -541,6 +555,7 @@ pub fn rescan(roots: Vec<PathBuf>, excluded: Vec<PathBuf>, index: Arc<RwLock<Ind
     progress.used_mft.store(false, Ordering::Relaxed);
     progress.live.store(false, Ordering::Relaxed);
     progress.done.store(false, Ordering::SeqCst);
+    progress.reading.store(0, Ordering::Relaxed);
     progress.epoch.fetch_add(1, Ordering::SeqCst);
     start_scan(roots, excluded, index, progress, false);
 }
@@ -592,6 +607,7 @@ fn start_scan(
             for root in todo {
                 #[cfg(windows)]
                 if is_drive_root(&root) {
+                    p.reading.store(ntfs::drive_letter(&root) as u32, Ordering::Relaxed);
                     match ntfs::scan_volume(&root, &index, &p) {
                         Ok(()) => {
                             p.used_mft.store(true, Ordering::Relaxed);
@@ -617,6 +633,7 @@ fn start_scan(
                 // Already on screen: have the views search again.
                 p.generation.fetch_add(1, Ordering::Release);
             }
+            p.reading.store(0, Ordering::Relaxed);
             p.done.store(true, Ordering::Release);
             // Save a fresh scan so the next start is instant.
             #[cfg(windows)]
@@ -702,6 +719,7 @@ pub fn restart(roots: Vec<PathBuf>, excluded: Vec<PathBuf>, index: Arc<RwLock<In
     progress.used_mft.store(false, Ordering::Relaxed);
     progress.live.store(false, Ordering::Relaxed);
     progress.done.store(false, Ordering::SeqCst);
+    progress.reading.store(0, Ordering::Relaxed);
     progress.epoch.fetch_add(1, Ordering::SeqCst);
     start_scan(roots, excluded, index, progress, true);
 }
@@ -788,6 +806,13 @@ mod tests {
         assert!(loaded.search("gone").is_empty());
         let hit = loaded.search("a.md")[0];
         assert_eq!(loaded.path(hit), main.join("Docs/Old/A.md"));
+
+        // A damaged entry count is refused, not taken as a size to reserve.
+        let mut bytes = fs::read(&file).unwrap();
+        bytes[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let damaged = tmp.join("damaged.bin");
+        fs::write(&damaged, &bytes).unwrap();
+        assert!(cache::load(&damaged).is_err());
 
         let idx = index.read().unwrap();
         for key in [SortKey::Name, SortKey::Path, SortKey::Size, SortKey::Kind] {

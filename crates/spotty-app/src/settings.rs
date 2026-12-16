@@ -46,8 +46,6 @@ pub struct Settings {
     pub background: bool,
     /// The global hotkey, like `ctrl+alt+space`; empty for none.
     pub hotkey: String,
-    /// Drive letters to index; empty for the system drive.
-    pub drives: Vec<char>,
 }
 
 impl Settings {
@@ -160,14 +158,6 @@ impl Settings {
                 "details" => s.details = value.trim() == "on",
                 "background" => s.background = value.trim() != "off",
                 "hotkey" => s.hotkey = value.trim().to_string(),
-                "drives" => {
-                    s.drives = value
-                        .split(',')
-                        .filter_map(|d| d.trim().chars().next())
-                        .filter(char::is_ascii_alphabetic)
-                        .map(|c| c.to_ascii_uppercase())
-                        .collect()
-                }
                 _ => {}
             }
         }
@@ -202,8 +192,6 @@ impl Settings {
         out += &format!("details={}\n", if self.details { "on" } else { "off" });
         out += &format!("background={}\n", if self.background { "on" } else { "off" });
         out += &format!("hotkey={}\n", self.hotkey);
-        let drives: Vec<String> = self.drives.iter().map(char::to_string).collect();
-        out += &format!("drives={}\n", drives.join(","));
         out
     }
 }
@@ -226,11 +214,10 @@ mod tests {
             details: true,
             background: false,
             hotkey: String::new(),
-            drives: vec!['C', 'D'],
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
         // Unknown and broken lines are skipped; background defaults to on.
-        let s = Settings::parse("junk\nwindow=1,2\ntheme=light\nfuture=1\n");
+        let s = Settings::parse("junk\nwindow=1,2\ntheme=light\nfuture=1\ndrives=C\n");
         assert_eq!((s.theme, s.window, s.background), (Theme::Light, None, true));
         assert_eq!(s.hotkey, "", "no hotkey until one is picked");
     }

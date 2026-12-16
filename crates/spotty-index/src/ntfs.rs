@@ -158,10 +158,12 @@ fn parse_record(rec: &[u8], number: u64, records: &mut [Record], names: &mut Str
         let a = &rec[at..at + len];
         let non_resident = a[8] != 0;
         let attr_name_len = a[9];
+        // A resident value's length and offset sit at 0x10..0x16: a damaged
+        // attribute may be too short to hold them.
         let value = || -> Option<&[u8]> {
-            let vlen = le_u32(a, 0x10) as usize;
-            let voff = le_u16(a, 0x14) as usize;
-            a.get(voff..voff + vlen)
+            let vlen = u32::from_le_bytes(a.get(0x10..0x14)?.try_into().ok()?) as usize;
+            let voff = u16::from_le_bytes(a.get(0x14..0x16)?.try_into().ok()?) as usize;
+            a.get(voff..voff.checked_add(vlen)?)
         };
         let r = &mut records[target];
         match kind {
@@ -253,8 +255,11 @@ pub(crate) fn scan_volume(root: &Path, index: &Arc<RwLock<Index>>, progress: &Ar
             break;
         }
         if kind == ATTR_DATA && first[at + 8] != 0 {
-            let runs_at = at + le_u16(first, at + 0x20) as usize;
-            extents = Some(decode_runs(&first[runs_at..at + len], cluster));
+            // The run list's offset is at 0x20 and must fall inside the attribute.
+            let runs = (len >= 0x22)
+                .then(|| at + le_u16(first, at + 0x20) as usize)
+                .and_then(|runs_at| first.get(runs_at..at + len));
+            extents = runs.map(|runs| decode_runs(runs, cluster));
             break;
         }
         at += len;
@@ -360,7 +365,7 @@ pub(crate) fn scan_volume(root: &Path, index: &Arc<RwLock<Index>>, progress: &Ar
 }
 
 /// `C` for `C:\`.
-fn drive_letter(root: &Path) -> char {
+pub(crate) fn drive_letter(root: &Path) -> char {
     root.to_string_lossy().chars().next().unwrap_or('?').to_ascii_uppercase()
 }
 
@@ -748,6 +753,25 @@ mod tests {
         let inside = idx.search("inside.txt");
         assert_eq!(inside.len(), 1);
         assert_eq!(idx.path(inside[0]), std::path::Path::new(r"Q:\Temp\made\inside.txt"));
+    }
+
+    /// A damaged record whose attributes are too short to hold a value's
+    /// length and offset is skipped, not read past its end.
+    #[test]
+    fn short_attribute() {
+        for kind in [super::ATTR_STANDARD_INFORMATION, super::ATTR_FILE_NAME, super::ATTR_DATA] {
+            let mut rec = vec![0u8; 1024];
+            rec[0x14..0x16].copy_from_slice(&0x38u16.to_le_bytes());
+            rec[0x16] = 1; // in use
+            rec[0x38..0x3C].copy_from_slice(&kind.to_le_bytes());
+            rec[0x3C..0x40].copy_from_slice(&16u32.to_le_bytes());
+            // The attribute ends at the record's end, so nothing follows it.
+            let rec = &rec[..0x48];
+            let mut records = vec![super::Record::default(); 64];
+            let mut names = String::new();
+            super::parse_record(rec, 30, &mut records, &mut names);
+            assert!(!records[30].named);
+        }
     }
 
     /// The figures in the README, on this machine's system drive. Needs an

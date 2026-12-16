@@ -9,6 +9,7 @@
 //! an optional details pane on the right and a status bar.
 
 mod chips;
+mod col_grips;
 mod hotkey;
 #[cfg(any(windows, target_os = "macos"))]
 mod hotkey_dialog;
@@ -61,11 +62,8 @@ const LIVE_IDLE: Duration = Duration::from_millis(1500);
 struct Shared {
     index: Arc<RwLock<Index>>,
     progress: Arc<ScanProgress>,
-    /// What is scanned, for scanning again; changes when drives are picked.
+    /// What is scanned, for scanning again.
     roots: Arc<RwLock<Vec<PathBuf>>>,
-    /// Whole drives (no folders given): the drives can be picked (Windows).
-    #[cfg_attr(not(windows), allow(dead_code))]
-    drive_mode: bool,
     excluded: Vec<PathBuf>,
     /// Command-line arguments, for starting again as administrator.
     args: Vec<std::ffi::OsString>,
@@ -139,6 +137,8 @@ impl Spotty {
             let mut seen_generation = 0;
             let mut last_refresh = Instant::now();
             let mut tick = 0u32;
+            // The drive the status bar names, redrawn when another is read.
+            let mut shown_reading = None;
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 tick = tick.wrapping_add(1);
@@ -165,8 +165,11 @@ impl Spotty {
                         last_refresh = Instant::now();
                         this.refresh_tabs(false, cx);
                     }
-                    // Only the loading screen needs redrawing on a timer.
-                    if !done {
+                    let reading = this.progress.reading();
+                    // Only the loading screen needs redrawing on a timer, and
+                    // the status bar when another drive is being read.
+                    if !done || reading != shown_reading {
+                        shown_reading = reading;
                         cx.notify();
                     }
                 });
@@ -422,40 +425,6 @@ impl Spotty {
         let s = self.shared.clone();
         let roots = s.roots.read().unwrap().clone();
         spotty_index::rescan(roots, s.excluded, s.index, s.progress);
-        cx.notify();
-    }
-
-    /// Adds or removes a drive from the index (never the last one).
-    #[cfg(windows)]
-    fn toggle_drive(&mut self, letter: char, cx: &mut Context<Self>) {
-        let mut roots = self.shared.roots.read().unwrap().clone();
-        let path = PathBuf::from(format!("{letter}:\\"));
-        if let Some(at) = roots.iter().position(|r| *r == path) {
-            if roots.len() == 1 {
-                return;
-            }
-            roots.remove(at);
-        } else {
-            roots.push(path);
-            // Keep drive order, so the list reads C:, D:, ...
-            roots.sort();
-        }
-        let letters: Vec<char> = roots.iter().filter_map(|r| r.to_string_lossy().chars().next()).collect();
-        settings::update(|s| s.drives = letters);
-        *self.shared.roots.write().unwrap() = roots.clone();
-        log(&format!("drives: {roots:?}"));
-        // Every window's results refer to the old index.
-        let views: Vec<Entity<Spotty>> = cx.global::<Windows>().0.iter().filter_map(|(_, v)| v.upgrade()).collect();
-        let me = cx.entity();
-        for view in views {
-            if view == me {
-                self.clear_results(cx);
-            } else {
-                view.update(cx, |v, cx| v.clear_results(cx));
-            }
-        }
-        let s = self.shared.clone();
-        spotty_index::restart(roots, s.excluded, s.index, s.progress);
         cx.notify();
     }
 
@@ -929,50 +898,12 @@ impl Spotty {
                 })
             });
 
-        // Which drives are searched: the system drive to begin with.
-        #[cfg(windows)]
-        let drive_button = self.shared.drive_mode.then(|| {
-            let chosen = self.shared.roots.read().unwrap().clone();
-            let letters: Vec<String> =
-                chosen.iter().filter_map(|r| r.to_string_lossy().chars().next()).map(|l| format!("{l}:")).collect();
-            let me = cx.entity().downgrade();
-            Button::new("drives")
-                .ghost()
-                .small()
-                .icon(IconName::HardDrive)
-                .label(letters.join(", "))
-                .tooltip(t().drives)
-                .dropdown_menu(move |menu, _, _| {
-                    spotty_index::local_drives().into_iter().fold(menu, |menu, d| {
-                        let name = if !d.label.is_empty() {
-                            d.label.clone()
-                        } else if d.removable {
-                            t().usb_drive.to_string()
-                        } else {
-                            t().local_disk.to_string()
-                        };
-                        let me = me.clone();
-                        let letter = d.letter;
-                        menu.item(
-                            PopupMenuItem::new(format!("{name} ({letter}:)"))
-                                .checked(chosen.contains(&d.root))
-                                .on_click(move |_, _, cx| {
-                                    me.update(cx, |this, cx| this.toggle_drive(letter, cx)).ok();
-                                }),
-                        )
-                    })
-                })
-        });
-        #[cfg(not(windows))]
-        let drive_button: Option<Button> = None;
-
         h_flex()
             .px_2()
             .py_1()
             .gap_1()
             .border_b_1()
             .border_color(theme.border)
-            .children(drive_button)
             .child(theme_button)
             .child(language_button)
             .child(div().flex_1())
@@ -1197,10 +1128,19 @@ impl Render for Spotty {
         let indexed = self.progress.entries.load(Ordering::Relaxed);
         let theme = cx.theme().clone();
 
+        // The drive being read, by letter (Windows): while nothing is shown
+        // yet, or behind saved drives that already are.
+        let reading = self.progress.reading();
         let mut status = Vec::new();
         if scanning {
-            status.push(i18n::indexing(indexed));
+            status.push(match reading {
+                Some(letter) => format!("{} {}", i18n::reading_drive(letter), group(indexed)),
+                None => i18n::indexing(indexed),
+            });
         } else {
+            if let Some(letter) = reading {
+                status.push(i18n::reading_drive(letter));
+            }
             status.push(i18n::items(results));
             if selected > 0 {
                 status.push(i18n::selected(selected));
@@ -1213,6 +1153,7 @@ impl Render for Spotty {
             self.render_loading(cx).into_any_element()
         } else {
             div()
+                .relative()
                 .flex_1()
                 .h_full()
                 .overflow_hidden()
@@ -1224,6 +1165,8 @@ impl Render for Spotty {
                     }
                 }))
                 .child(DataTable::new(&table).small().bordered(false))
+                // Column borders that are easy to catch, over the header.
+                .child(col_grips::render(&table, cx))
                 .into_any_element()
         };
 
@@ -1476,9 +1419,7 @@ fn main() {
     let hidden = background_flag;
     // Roots: command-line arguments, or every local drive.
     let args: Vec<PathBuf> = raw.iter().map(PathBuf::from).collect();
-    let drive_mode = args.is_empty();
-    let (roots, excluded) =
-        if args.is_empty() { picked_drives().unwrap_or_else(default_roots) } else { (args, Vec::new()) };
+    let (roots, excluded) = if args.is_empty() { default_roots() } else { (args, Vec::new()) };
     // Leave a core for the UI thread while searches and sorts run.
     let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
     rayon::ThreadPoolBuilder::new().num_threads(cores.saturating_sub(1).max(1)).build_global().ok();
@@ -1499,7 +1440,7 @@ fn main() {
     // folders goes away with its window.
     let in_tray = cfg!(any(windows, target_os = "macos")) && raw.is_empty();
     let roots = Arc::new(RwLock::new(roots));
-    let shared = Shared { index, progress, roots, excluded, args: raw, drive_mode };
+    let shared = Shared { index, progress, roots, excluded, args: raw };
 
     let app = gpui_platform::application().with_assets(AppAssets);
     // macOS: clicking the Dock icon with no window open opens one.
@@ -1647,19 +1588,6 @@ impl gpui::AssetSource for AppAssets {
         paths.dedup();
         Ok(paths)
     }
-}
-
-/// The drives picked last time that are still here, if any.
-fn picked_drives() -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
-    #[cfg(windows)]
-    {
-        let picked = settings::get().drives;
-        let roots: Vec<PathBuf> =
-            spotty_index::local_drives().into_iter().filter(|d| picked.contains(&d.letter)).map(|d| d.root).collect();
-        (!roots.is_empty()).then_some((roots, Vec::new()))
-    }
-    #[cfg(not(windows))]
-    None
 }
 
 /// Saves the window in front (or the latest one) for the next run.

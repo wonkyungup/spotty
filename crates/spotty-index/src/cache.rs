@@ -31,6 +31,8 @@ const VERSION: u32 = 3;
 /// 5: names composed (NFC), as they are typed.
 #[cfg(target_os = "macos")]
 const VERSION: u32 = 5;
+/// What one entry takes in the file: flags, name length, parent, size, time.
+const ENTRY_BYTES: u64 = 1 + 2 + 4 + 8 + 4;
 
 /// `%LOCALAPPDATA%\Spotty\index.bin`.
 #[cfg(windows)]
@@ -226,12 +228,19 @@ pub(crate) fn save(idx: &Index, path: &Path) -> io::Result<()> {
 pub(crate) fn load(path: &Path) -> io::Result<Index> {
     // Read as it goes, not whole: the file is tens of MB, and only the
     // index it turns into is kept.
-    let mut r = Reader(io::BufReader::with_capacity(1 << 20, File::open(path)?));
+    let file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let mut r = Reader(io::BufReader::with_capacity(1 << 20, file));
     if &r.array::<4>()? != MAGIC || r.u32()? != VERSION {
         return Err(bad());
     }
 
     let count = r.u32()? as usize;
+    // Every entry takes ENTRY_BYTES in the file: a damaged count that the
+    // file cannot hold must not reserve gigabytes (failing that aborts).
+    if count as u64 > file_len / ENTRY_BYTES {
+        return Err(bad());
+    }
     let names_len = usize::try_from(r.u64()?).ok().filter(|&n| n <= u32::MAX as usize).ok_or_else(bad)?;
     let names = String::from_utf8(r.bytes(names_len)?).map_err(|_| bad())?;
     let mut entries = Vec::with_capacity(count);

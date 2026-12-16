@@ -36,7 +36,7 @@ File Explorer search is slow, and Windows Search only covers the folders it has 
 Spotty keeps the **name of every file and folder on your drives** in memory and narrows the list down while you type.
 
 - **Fast indexing**: on Windows, reads the NTFS Master File Table (MFT) directly, so the whole C: drive (about 1.6M entries) is indexed in about 6 seconds. On macOS, reads folders in parallel with `getattrlistbulk`: the whole disk (about 1.7M entries) in about 10 seconds.
-- **Your drives, your choice** (Windows): the system drive (C:) to begin with. The drive button in the toolbar lists the machine's fixed disks and USB drives by name, as Explorer does; tick the ones to search, all in one list. NTFS drives are read through their MFT; others (FAT, exFAT) are walked folder by folder.
+- **Every drive** (Windows): all of the machine's fixed disks and USB drives are searched, with nothing to pick. The status bar says which one is being read (`Reading drive D:…`). NTFS drives are read through their MFT; others (FAT, exFAT) are walked folder by folder.
 - **Instant restarts**: the index is saved to disk, so from the second launch on the list appears in under a second. A drive that changed too much while Spotty was closed, or was just plugged in, is read again in the background while the others are already searchable.
 - **Live updates**: files you create, delete or rename show up at once on Windows (well under a tenth of a second) and within about a second on macOS, by following the NTFS change journal (USN Journal) on Windows and FSEvents on macOS. Only what changed is put into the results, so even a build writing thousands of files costs little. On macOS, changes made while Spotty was closed are caught up from FSEvents' history on the next launch.
 - **Steady**: the change journal also reports changes to a drive's root folder; those never move it, so the index cannot loop. Settings are written aside and swapped in, so they survive the app being ended mid-write.
@@ -97,7 +97,7 @@ For example `invoice ext:pdf path:downloads`, or `ext:mp4 size:>1gb dm:<2025` fo
 - Dark, light, or follow the system setting.
 
 ### Picking up where you left off
-- The theme, language, drives, window size and position, open tabs (with their searches and sort orders) and the details pane are restored on the next launch.
+- The theme, language, window size and position, open tabs (with their searches and sort orders) and the details pane are restored on the next launch.
 - The window's place is saved the moment it closes (the X button, Alt+F4, or Ctrl+W on the last tab) and when Spotty quits (⌘Q, the tray or menu bar icon's **Quit**, the Dock), so a change made just before quitting is kept.
 - If the screen the window was on is gone, the window opens centred instead.
 
@@ -155,7 +155,7 @@ Everything lives in `%LOCALAPPDATA%\Spotty` on Windows, and in `~/Library/Applic
 
 | Path | Contents |
 |---|---|
-| `settings.txt` | Language, theme, drives, window, tabs, hotkey and background setting, one `key=value` per line. Safe to edit or delete. |
+| `settings.txt` | Language, theme, window, tabs, hotkey and background setting, one `key=value` per line. Safe to edit or delete. |
 | `index.bin` | The saved index of the drives searched (about 90 MB per 1.6M files). Safe to delete; it is rebuilt on the next launch. |
 | `Logs\spotty.log` | How each run started and ended (last 200 lines). |
 | `Logs\crash.log` | Written if Spotty crashes. Please attach it when reporting a problem. |
@@ -251,7 +251,7 @@ On macOS, building needs the Xcode command line tools and the Metal toolchain (`
 
 - macOS: file icons, choosing volumes
 - Code signing (Windows; a Developer ID and a Homebrew tap for macOS)
-- Drives plugged in while Spotty runs: they appear in the drive button's list, but a drive that was searched and is unplugged is only dropped on the next start
+- Drives plugged in or unplugged while Spotty runs: they are picked up on the next start
 
 ## Code signing
 

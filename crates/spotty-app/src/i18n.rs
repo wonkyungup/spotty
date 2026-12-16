@@ -140,9 +140,6 @@ pub struct Text {
     pub hotkey_turn_off: &'static str,
     pub save: &'static str,
     pub cancel: &'static str,
-    pub drives: &'static str,
-    pub local_disk: &'static str,
-    pub usb_drive: &'static str,
     pub filter_title: &'static str,
     pub filter_ext: &'static str,
     pub filter_path: &'static str,
@@ -231,9 +228,6 @@ const KO: Text = Text {
     hotkey_turn_off: "끄기",
     save: "저장",
     cancel: "취소",
-    drives: "드라이브",
-    local_disk: "로컬 디스크",
-    usb_drive: "USB 드라이브",
     filter_title: "필터",
     filter_ext: "확장자",
     filter_path: "경로",
@@ -315,9 +309,6 @@ const EN: Text = Text {
     hotkey_turn_off: "Turn off",
     save: "Save",
     cancel: "Cancel",
-    drives: "Drives",
-    local_disk: "Local Disk",
-    usb_drive: "USB Drive",
     filter_title: "Filters",
     filter_ext: "Extension",
     filter_path: "Path",
@@ -399,9 +390,6 @@ const JA: Text = Text {
     hotkey_turn_off: "オフにする",
     save: "保存",
     cancel: "キャンセル",
-    drives: "ドライブ",
-    local_disk: "ローカル ディスク",
-    usb_drive: "USB ドライブ",
     filter_title: "フィルター",
     filter_ext: "拡張子",
     filter_path: "パス",
@@ -483,9 +471,6 @@ const ZH: Text = Text {
     hotkey_turn_off: "关闭",
     save: "保存",
     cancel: "取消",
-    drives: "驱动器",
-    local_disk: "本地磁盘",
-    usb_drive: "U 盘",
     filter_title: "筛选",
     filter_ext: "扩展名",
     filter_path: "路径",
@@ -593,6 +578,16 @@ pub fn indexing(n: usize) -> String {
         Lang::En => format!("Indexing… {g}"),
         Lang::Ja => format!("インデックス作成中… {g}"),
         Lang::Zh => format!("正在索引… {g}"),
+    }
+}
+
+/// "C: 드라이브 읽는 중…" / "Reading drive C:…"
+pub fn reading_drive(letter: char) -> String {
+    match lang() {
+        Lang::Ko => format!("{letter}: 드라이브 읽는 중…"),
+        Lang::En => format!("Reading drive {letter}:…"),
+        Lang::Ja => format!("{letter}: ドライブを読み込み中…"),
+        Lang::Zh => format!("正在读取 {letter}: 驱动器…"),
     }
 }
 

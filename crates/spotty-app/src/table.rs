@@ -88,6 +88,13 @@ impl ResultsTable {
         self.selected = self.results.iter().copied().collect();
     }
 
+    /// Sets every column's width, read by the table on its next refresh.
+    pub fn set_column_widths(&mut self, widths: &[Pixels]) {
+        for (column, &width) in self.columns.iter_mut().zip(widths) {
+            column.width = width.max(column.min_width).min(column.max_width);
+        }
+    }
+
     /// Selected entries in list order.
     pub fn selected_in_order(&self) -> Vec<EntryId> {
         if self.selected.is_empty() {
