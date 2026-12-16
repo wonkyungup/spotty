@@ -122,7 +122,9 @@ pub(crate) struct Query {
 }
 
 /// Splits on whitespace, keeping "quoted phrases" together. A quote may
-/// start mid-word (`path:"Program Files"`).
+/// start mid-word (`path:"Program Files"`). `;` separates words as a space
+/// does (`cd;test`), except in a filter, where it lists values
+/// (`ext:pdf;docx`).
 fn tokens(query: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -134,7 +136,7 @@ fn tokens(query: &str) -> Vec<String> {
                 quoted = !quoted;
                 any = true;
             }
-            c if c.is_whitespace() && !quoted => {
+            c if (c.is_whitespace() || (c == ';' && !cur.contains(':'))) && !quoted => {
                 if any {
                     out.push(std::mem::take(&mut cur));
                     any = false;
@@ -567,6 +569,11 @@ mod tests {
     #[test]
     fn splits_quotes_and_prefixes() {
         assert_eq!(tokens(r#"a  "b c" path:"Program Files" d"#), ["a", "b c", "path:Program Files", "d"]);
+        // `;` separates words, but lists values in a filter, and is kept in quotes.
+        assert_eq!(tokens("cd;test;"), ["cd", "test"]);
+        assert_eq!(tokens("cd;ext:pdf;docx a"), ["cd", "ext:pdf;docx", "a"]);
+        assert_eq!(tokens(r#""a;b";c"#), ["a;b", "c"]);
+        assert_eq!(Query::parse("cd;test").terms, Query::parse("cd test").terms);
         let q = Query::parse("Report TEMP ext:.PDF;docx src/main");
         assert_eq!(
             q.terms,

@@ -36,7 +36,7 @@ File Explorer search is slow, and Windows Search only covers the folders it has 
 Spotty keeps the **name of every file and folder on your drives** in memory and narrows the list down while you type.
 
 - **Fast indexing**: on Windows, reads the NTFS Master File Table (MFT) directly, so the whole C: drive (about 1.6M entries) is indexed in about 6 seconds. On macOS, reads folders in parallel with `getattrlistbulk`: the whole disk (about 1.7M entries) in about 10 seconds.
-- **Every drive** (Windows): all of the machine's fixed disks and USB drives are searched, with nothing to pick. Plugged in a USB drive, or taken one out? Press **F5** (or pick **Refresh** in the `/` menu): the drives are looked for and read again as at a new start, the saved ones in a moment. The status bar says which drive is being read (`Reading drive E:…`). Fixed NTFS drives are read through their MFT and followed live; USB drives and FAT or exFAT drives are walked folder by folder, so Windows can still eject them.
+- **Every drive** (Windows): all of the machine's fixed disks and USB drives are searched, with nothing to pick. Plugged in a USB drive, or taken one out? Press **F5** (or pick **Refresh** in the `/` menu): the drives are looked for and read again as at a new start, the saved ones in a moment. The status bar says which drive is being read (`Reading drive E:…`). Fixed NTFS drives are read through their MFT and followed live; USB drives and FAT or exFAT drives are walked folder by folder, so Windows can still eject them. A drive that does not answer within 10 seconds (a USB stick failing to read) is left out, and the others are searched as usual.
 - **Instant restarts**: the index is saved to disk, so from the second launch on the list appears in under a second. A drive that changed too much while Spotty was closed, or was just plugged in, is read again in the background while the others are already searchable.
 - **Live updates**: files you create, delete or rename show up at once on Windows (well under a tenth of a second) and within about a second on macOS, by following the NTFS change journal (USN Journal) on Windows and FSEvents on macOS. Only what changed is put into the results, so even a build writing thousands of files costs little. On macOS, changes made while Spotty was closed are caught up from FSEvents' history on the next launch.
 - **Steady**: the change journal also reports changes to a drive's root folder; those never move it, so the index cannot loop. Settings are written aside and swapped in, so they survive the app being ended mid-write.
@@ -59,6 +59,7 @@ Spotty keeps the **name of every file and folder on your drives** in memory and 
 | Write | Finds |
 |---|---|
 | `report 2026` | names containing both words |
+| `cd;test` | the same as `cd test`: `;` separates words as a space does, narrowing step by step (in a filter it lists values instead: `ext:pdf;docx`) |
 | `"annual report"` | names containing the phrase, space included |
 | `pdf \| hwp` · `pdf\|hwp` | either one; works for the filters below too (`ext:pdf \| size:>1gb`) |
 | `*.log` · `report?.txt` | the **whole** name fits the pattern: `*` any run of characters, `?` one |

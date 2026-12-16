@@ -718,21 +718,35 @@ pub struct Drive {
 /// not network or optical drives), the system drive first.
 #[cfg(windows)]
 pub fn local_drives() -> Vec<Drive> {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
     use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
     use windows::core::HSTRING;
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
+    /// How long a drive may take to answer before it is left out: a USB
+    /// drive that fails to read can keep Windows retrying for long.
+    const ANSWER_WITHIN: Duration = Duration::from_secs(10);
     let system = std::env::var("SystemDrive").ok().and_then(|d| d.chars().next()).unwrap_or('C').to_ascii_uppercase();
     let mask = unsafe { GetLogicalDrives() };
-    let mut drives: Vec<Drive> = (0..26u8)
+    let candidates: Vec<(char, u32)> = (0..26u8)
         .filter(|i| mask & (1 << i) != 0)
         .map(|i| (b'A' + i) as char)
-        .filter_map(|letter| {
+        .map(|letter| (letter, unsafe { GetDriveTypeW(&HSTRING::from(format!("{letter}:\\"))) }))
+        .filter(|&(_, kind)| kind == DRIVE_FIXED || kind == DRIVE_REMOVABLE)
+        .collect();
+    // Every drive asked at once, each on a thread of its own: one that does
+    // not answer is left behind (its thread ends when Windows gives up), and
+    // the others are not kept waiting.
+    let (tx, rx) = mpsc::channel();
+    for &(letter, _) in &candidates {
+        let tx = tx.clone();
+        let asked = std::thread::Builder::new().name("spotty-drive".into()).spawn(move || {
             let root = format!("{letter}:\\");
-            let kind = unsafe { GetDriveTypeW(&HSTRING::from(&root)) };
             // An empty card reader still reports removable: skip drives with no files.
-            if !(kind == DRIVE_FIXED || kind == DRIVE_REMOVABLE) || !Path::new(&root).exists() {
-                return None;
+            if !Path::new(&root).exists() {
+                let _ = tx.send((letter, None));
+                return;
             }
             let mut name = [0u16; 261];
             let ok = unsafe { GetVolumeInformationW(&HSTRING::from(&root), Some(&mut name), None, None, None, None) };
@@ -742,10 +756,34 @@ pub fn local_drives() -> Vec<Drive> {
             } else {
                 String::new()
             };
+            let _ = tx.send((letter, Some(label)));
+        });
+        if asked.is_err() {
+            log(&format!("drives: could not ask {letter}:"));
+        }
+    }
+    drop(tx);
+    let deadline = Instant::now() + ANSWER_WITHIN;
+    let mut answered: Vec<(char, Option<String>)> = Vec::new();
+    while answered.len() < candidates.len() {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(answer) => answered.push(answer),
+            Err(_) => break,
+        }
+    }
+    for &(letter, _) in &candidates {
+        if !answered.iter().any(|&(l, _)| l == letter) {
+            log(&format!("drives: {letter}: did not answer within {ANSWER_WITHIN:?}, left out"));
+        }
+    }
+    let mut drives: Vec<Drive> = answered
+        .into_iter()
+        .filter_map(|(letter, label)| {
+            let kind = candidates.iter().find(|&&(l, _)| l == letter)?.1;
             Some(Drive {
-                root: PathBuf::from(root),
+                root: PathBuf::from(format!("{letter}:\\")),
                 letter,
-                label,
+                label: label?,
                 removable: kind == DRIVE_REMOVABLE,
                 system: letter == system,
             })

@@ -191,7 +191,7 @@ pub struct Text {
 }
 
 const KO: Text = Text {
-    search: "검색  ( / 를 입력하면 확장자·경로·크기·날짜로 거를 수 있어요)",
+    search: "검색  ( cd;test 처럼 ; 로 이어서 좁히기 · / 를 입력하면 확장자·경로·크기·날짜로 거를 수 있어요)",
     all_files: "모든 파일",
     light: "라이트",
     dark: "다크",
@@ -274,7 +274,7 @@ const KO: Text = Text {
 };
 
 const EN: Text = Text {
-    search: "Search  (type / to filter by extension, path, size or date)",
+    search: "Search  (narrow step by step with ; like cd;test · type / to filter by extension, path, size or date)",
     all_files: "All files",
     light: "Light",
     dark: "Dark",
@@ -357,7 +357,7 @@ const EN: Text = Text {
 };
 
 const JA: Text = Text {
-    search: "検索  ( / で拡張子・パス・サイズ・日付で絞り込み)",
+    search: "検索  ( cd;test のように ; で続けて絞り込み · / で拡張子・パス・サイズ・日付で絞り込み)",
     all_files: "すべてのファイル",
     light: "ライト",
     dark: "ダーク",
@@ -440,7 +440,7 @@ const JA: Text = Text {
 };
 
 const ZH: Text = Text {
-    search: "搜索  (输入 / 按扩展名、路径、大小或日期筛选)",
+    search: "搜索  (像 cd;test 这样用 ; 逐步缩小 · 输入 / 按扩展名、路径、大小或日期筛选)",
     all_files: "所有文件",
     light: "浅色",
     dark: "深色",
