@@ -433,12 +433,11 @@ impl Spotty {
             self.refresh_tab(self.active, window, cx);
             return;
         }
-        let (roots, _) = default_roots();
-        log(&format!("reload: {roots:?}"));
-        *self.shared.roots.write().unwrap() = roots.clone();
         self.clear_all_results(cx);
+        // Off this thread: looking for a drive just plugged in can take a
+        // while, and the window must not stop answering meanwhile.
         let s = self.shared.clone();
-        spotty_index::reload(roots, s.excluded, s.index, s.progress);
+        spotty_index::reload(s.roots, s.excluded, s.index, s.progress);
         cx.notify();
     }
 

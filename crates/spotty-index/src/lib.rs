@@ -553,16 +553,36 @@ pub fn rescan(roots: Vec<PathBuf>, excluded: Vec<PathBuf>, index: Arc<RwLock<Ind
     start_over(roots, excluded, index, progress, false);
 }
 
-/// Reads `roots` again as a new start does: drives in the saved copy come
-/// from it, brought up to date, and the others are read from the disk. For
-/// drives plugged in or taken out since. Ids from before are invalid
-/// afterwards.
-pub fn reload(roots: Vec<PathBuf>, excluded: Vec<PathBuf>, index: Arc<RwLock<Index>>, progress: Arc<ScanProgress>) {
-    // The drives being followed save what they hold, so the copy read back
-    // is as fresh as can be.
-    #[cfg(any(windows, target_os = "macos"))]
-    cache::save_cache(&index);
-    start_over(roots, excluded, index, progress, true);
+/// Looks for the drives again (see [`default_roots`]) and reads them as a
+/// new start does: drives in the saved copy come from it, brought up to
+/// date, and the others are read from the disk. For drives plugged in or
+/// taken out since; `roots` gets the drives found. Ids from before are
+/// invalid afterwards.
+///
+/// Returns at once: the scan counts as running from here on, and the rest
+/// happens on a thread of its own. Asking Windows about a drive just
+/// plugged in can take seconds while it mounts the drive.
+pub fn reload(
+    roots: Arc<RwLock<Vec<PathBuf>>>,
+    excluded: Vec<PathBuf>,
+    index: Arc<RwLock<Index>>,
+    progress: Arc<ScanProgress>,
+) {
+    progress.done.store(false, Ordering::SeqCst);
+    progress.reading.store(0, Ordering::Relaxed);
+    std::thread::Builder::new()
+        .name("spotty-reload".into())
+        .spawn(move || {
+            // The drives being followed save what they hold, so the copy
+            // read back is as fresh as can be.
+            #[cfg(any(windows, target_os = "macos"))]
+            cache::save_cache(&index);
+            let (found, _) = default_roots();
+            log(&format!("reload: {found:?}"));
+            *roots.write().unwrap() = found.clone();
+            start_over(found, excluded, index, progress, true);
+        })
+        .expect("failed to start the reload thread");
 }
 
 fn start_over(
