@@ -20,9 +20,12 @@ pub enum Kind {
     Date,
     /// Files or folders only.
     Type,
+    /// Not a filter: the `/` menu's last item, which reads every drive
+    /// again (as F5 does). It has no prefix and never becomes a chip.
+    Reload,
 }
 
-pub const KINDS: [Kind; 6] = [Kind::Category, Kind::Type, Kind::Ext, Kind::Path, Kind::Size, Kind::Date];
+pub const KINDS: [Kind; 7] = [Kind::Category, Kind::Type, Kind::Ext, Kind::Path, Kind::Size, Kind::Date, Kind::Reload];
 
 impl Kind {
     /// What is written in the query.
@@ -34,6 +37,7 @@ impl Kind {
             Kind::Size => "size:",
             Kind::Date => "dm:",
             Kind::Type => "type:",
+            Kind::Reload => "",
         }
     }
 
@@ -46,6 +50,7 @@ impl Kind {
             Kind::Path => "icons/folder-tree.svg",
             Kind::Size => "icons/hard-drive.svg",
             Kind::Date => "icons/calendar-days.svg",
+            Kind::Reload => "icons/refresh-cw.svg",
         }
     }
 
@@ -57,6 +62,7 @@ impl Kind {
             Kind::Size => t().filter_size,
             Kind::Date => t().filter_date,
             Kind::Type => t().filter_type,
+            Kind::Reload => t().reload,
         }
     }
 
@@ -70,6 +76,7 @@ impl Kind {
             Kind::Size => t().help_size,
             Kind::Date => t().help_date,
             Kind::Type => t().help_type,
+            Kind::Reload => "",
         };
         let mut lines = text.lines();
         let what = lines.next().unwrap_or("");
@@ -88,6 +95,7 @@ impl Kind {
             Kind::Size => &["size"],
             Kind::Date => &["date", "dm", "modified"],
             Kind::Type => &["type", "file", "folder"],
+            Kind::Reload => &["refresh", "reload", "index"],
         };
         typed.is_empty()
             || self.label().to_lowercase().starts_with(&typed)
@@ -205,7 +213,7 @@ pub enum Value {
 pub fn editing(text: &str) -> Option<(Kind, Value)> {
     let word = last_word(text);
     let lower = word.to_lowercase();
-    if let Some(kind) = KINDS.into_iter().find(|k| lower == k.prefix()) {
+    if let Some(kind) = KINDS.into_iter().find(|k| !k.prefix().is_empty() && lower == k.prefix()) {
         return Some((kind, Value::Missing));
     }
     let chip = Chip::from_token(word)?;
@@ -216,6 +224,17 @@ pub fn editing(text: &str) -> Option<(Kind, Value)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Refresh closes the `/` menu, by its English name too, and is never
+    /// taken for a filter waiting for its value.
+    #[test]
+    fn refresh_in_the_menu() {
+        assert_eq!(offered("").last(), Some(&Kind::Reload));
+        assert_eq!(offered("refr"), [Kind::Reload]);
+        assert!(!offered("ext").contains(&Kind::Reload));
+        assert!(editing("").is_none() && editing("report ").is_none());
+        assert!(Chip::from_token("refresh").is_none());
+    }
 
     #[test]
     fn tokens_round_trip() {
@@ -247,7 +266,8 @@ mod tests {
     fn every_example_works() {
         for lang in crate::i18n::Lang::ALL {
             crate::i18n::store(lang);
-            for kind in KINDS {
+            // Refresh is no filter: it has no help to check.
+            for kind in KINDS.into_iter().filter(|&k| k != Kind::Reload) {
                 let (what, examples) = kind.help();
                 assert!(!what.is_empty() && !examples.is_empty(), "{lang:?} {kind:?}");
                 for (example, meaning) in examples {

@@ -410,9 +410,9 @@ impl Spotty {
         self.activate(active.min(self.tabs.len() - 1), window, cx);
     }
 
-    /// Live updates stopped: forget the index and scan the disk again. Every
-    /// window's results refer to the old index, so they are cleared first.
-    fn rescan(&mut self, cx: &mut Context<Self>) {
+    /// Clears the results of every window: they refer to an index about to
+    /// be replaced.
+    fn clear_all_results(&mut self, cx: &mut Context<Self>) {
         let views: Vec<Entity<Spotty>> = cx.global::<Windows>().0.iter().filter_map(|(_, v)| v.upgrade()).collect();
         let me = cx.entity();
         for view in views {
@@ -422,6 +422,41 @@ impl Spotty {
                 view.update(cx, |v, cx| v.clear_results(cx));
             }
         }
+    }
+
+    /// F5, or Refresh in the `/` menu: looks for the drives again and reads
+    /// them as a new start does, so a USB drive plugged in is added and one
+    /// taken out is gone. Saved drives come back at once. A copy started on
+    /// some folders, or one still reading, only searches the tab again.
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shared.args.is_empty() || self.scanning() || self.progress.reading().is_some() {
+            self.refresh_tab(self.active, window, cx);
+            return;
+        }
+        let (roots, _) = default_roots();
+        log(&format!("reload: {roots:?}"));
+        *self.shared.roots.write().unwrap() = roots.clone();
+        self.clear_all_results(cx);
+        let s = self.shared.clone();
+        spotty_index::reload(roots, s.excluded, s.index, s.progress);
+        cx.notify();
+    }
+
+    /// An item of the `/` menu: a filter waits for its value; Refresh reads
+    /// the drives again.
+    fn choose(&mut self, tab: &Entity<SearchTab>, kind: chips::Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if kind == chips::Kind::Reload {
+            tab.update(cx, |t, cx| t.close_menu(window, cx));
+            self.reload(window, cx);
+        } else {
+            tab.update(cx, |t, cx| t.pick(kind, window, cx));
+        }
+    }
+
+    /// Live updates stopped: forget the index and scan the disk again. Every
+    /// window's results refer to the old index, so they are cleared first.
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        self.clear_all_results(cx);
         let s = self.shared.clone();
         let roots = s.roots.read().unwrap().clone();
         spotty_index::rescan(roots, s.excluded, s.index, s.progress);
@@ -554,7 +589,7 @@ impl Spotty {
         match (menu, ks.key.as_str()) {
             (Some(_), "down") => tab.update(cx, |t, cx| t.menu_move(1, cx)),
             (Some(_), "up") => tab.update(cx, |t, cx| t.menu_move(-1, cx)),
-            (Some((kinds, selected)), "enter" | "tab") => tab.update(cx, |t, cx| t.pick(kinds[selected], window, cx)),
+            (Some((kinds, selected)), "enter" | "tab") => self.choose(&tab, kinds[selected], window, cx),
             (Some(_), "escape") => tab.update(cx, |t, cx| t.close_menu(window, cx)),
             (None, "enter") if !m.shift => return tab.update(cx, |t, cx| t.chip_from_text(window, cx)),
             (None, "backspace") => return tab.update(cx, |t, cx| t.pop_chip(cx)),
@@ -569,7 +604,7 @@ impl Spotty {
         let tab = self.active_tab().clone();
         match (cmd, ks.modifiers.shift, ks.key.as_str()) {
             (true, _, "t") => self.new_tab(window, cx),
-            (false, _, "f5") => self.refresh_tab(self.active, window, cx),
+            (false, _, "f5") => self.reload(window, cx),
             (true, _, "w") => self.close_tab(self.active, window, cx),
             (true, false, "tab") => {
                 let next = (self.active + 1) % self.tabs.len();
@@ -790,10 +825,16 @@ impl Spotty {
                 .text_sm()
         };
         let body = if let Some((kinds, selected)) = menu {
-            let mut list = panel(240.)
+            let mut list = panel(260.)
                 .child(div().px_2().py_1().text_xs().text_color(theme.muted_foreground).child(t().filter_title));
             for (ix, kind) in kinds.into_iter().enumerate() {
-                let tab = tab.downgrade();
+                let me = cx.entity().downgrade();
+                let tab = tab.clone();
+                let reload = kind == chips::Kind::Reload;
+                // Refresh is no filter: set apart, with what it does in
+                // place of a prefix.
+                let (aside, aside_color) =
+                    if reload { (t().reload_hint, theme.muted_foreground) } else { (kind.prefix(), theme.ring) };
                 list = list.child(
                     h_flex()
                         .id(("filter", ix))
@@ -802,14 +843,15 @@ impl Spotty {
                         .py_1()
                         .rounded(px(4.))
                         .cursor_pointer()
+                        .when(reload && ix > 0, |d| d.mt_1().border_t_1().border_color(theme.border))
                         .when(ix == selected, |d| d.bg(theme.list_active))
                         .hover(|d| d.bg(theme.list_active))
                         .items_center()
                         .child(Icon::empty().path(kind.icon()).size(px(15.)).text_color(theme.muted_foreground))
-                        .child(div().w(px(110.)).child(kind.label()))
-                        .child(div().text_color(theme.ring).child(kind.prefix()))
+                        .child(div().w(px(110.)).flex_none().child(kind.label()))
+                        .child(div().text_color(aside_color).when(reload, |d| d.text_xs()).child(aside))
                         .on_click(move |_, window, cx| {
-                            tab.update(cx, |t, cx| t.pick(kind, window, cx)).ok();
+                            me.update(cx, |this, cx| this.choose(&tab, kind, window, cx)).ok();
                         }),
                 );
             }
@@ -1439,11 +1481,6 @@ fn main() {
     // In the background only for the whole machine: a copy started on some
     // folders goes away with its window.
     let in_tray = cfg!(any(windows, target_os = "macos")) && raw.is_empty();
-    // Whole drives: add a drive plugged in later, drop one taken out.
-    #[cfg(windows)]
-    if raw.is_empty() {
-        spotty_index::follow_drives(index.clone(), progress.clone());
-    }
     let roots = Arc::new(RwLock::new(roots));
     let shared = Shared { index, progress, roots, excluded, args: raw };
 
@@ -1574,7 +1611,7 @@ mod app_menu {
 }
 
 // The filter menu's icons, besides gpui-component's own set.
-gpui_kit_assets::icon_assets!(FilterIcons, [Shapes, FileType, FolderTree, CalendarDays]);
+gpui_kit_assets::icon_assets!(FilterIcons, [Shapes, FileType, FolderTree, CalendarDays, RefreshCw]);
 
 struct AppAssets;
 

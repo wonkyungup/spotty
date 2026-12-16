@@ -36,7 +36,7 @@ File Explorer search is slow, and Windows Search only covers the folders it has 
 Spotty keeps the **name of every file and folder on your drives** in memory and narrows the list down while you type.
 
 - **Fast indexing**: on Windows, reads the NTFS Master File Table (MFT) directly, so the whole C: drive (about 1.6M entries) is indexed in about 6 seconds. On macOS, reads folders in parallel with `getattrlistbulk`: the whole disk (about 1.7M entries) in about 10 seconds.
-- **Every drive** (Windows): all of the machine's fixed disks and USB drives are searched, with nothing to pick. A USB drive plugged in while Spotty runs is read and added within seconds, and one taken out is dropped; the other drives are left as they are. The status bar says which drive is being read (`Reading drive E:…`). Fixed NTFS drives are read through their MFT and followed live; USB drives and FAT or exFAT drives are walked folder by folder, so Windows can still eject them.
+- **Every drive** (Windows): all of the machine's fixed disks and USB drives are searched, with nothing to pick. Plugged in a USB drive, or taken one out? Press **F5** (or pick **Refresh** in the `/` menu): the drives are looked for and read again as at a new start, the saved ones in a moment. The status bar says which drive is being read (`Reading drive E:…`). Fixed NTFS drives are read through their MFT and followed live; USB drives and FAT or exFAT drives are walked folder by folder, so Windows can still eject them.
 - **Instant restarts**: the index is saved to disk, so from the second launch on the list appears in under a second. A drive that changed too much while Spotty was closed, or was just plugged in, is read again in the background while the others are already searchable.
 - **Live updates**: files you create, delete or rename show up at once on Windows (well under a tenth of a second) and within about a second on macOS, by following the NTFS change journal (USN Journal) on Windows and FSEvents on macOS. Only what changed is put into the results, so even a build writing thousands of files costs little. On macOS, changes made while Spotty was closed are caught up from FSEvents' history on the next launch.
 - **Steady**: the change journal also reports changes to a drive's root folder; those never move it, so the index cannot loop. Settings are written aside and swapped in, so they survive the app being ended mid-write.
@@ -49,7 +49,7 @@ Spotty keeps the **name of every file and folder on your drives** in memory and 
 - Results update as you type. Matching ignores case.
 - Separate words with spaces to find names that contain **all** of them, e.g. `report 2026 pdf`.
 - Spotty searches file and folder **names**, not their contents.
-- **Filters without the syntax**: type `/` in the search box for a menu of filters: kind, files or folders, extension, path, size and date modified. Pick one with the arrow keys and Enter, or click it.
+- **Filters without the syntax**: type `/` in the search box for a menu of filters: kind, files or folders, extension, path, size and date modified, and last **Refresh**, which reads the index again as F5 does. Pick one with the arrow keys and Enter, or click it.
   - The box then waits for the value and explains, under it, what the filter does, with examples written exactly as you type them (`size:>100mb`: bigger than 100 MB).
   - While you type, it says whether the value works. Enter turns it into a **chip** in front of your text only when it does; Esc drops the filter.
   - A filter typed by hand (`ext:pdf`) becomes a chip on Enter too. Text with spaces goes in quotes: `path:"program files"`.
@@ -128,7 +128,7 @@ For example `invoice ext:pdf path:downloads`, or `ext:mp4 size:>1gb dm:<2025` fo
 | Ctrl+A | Select all (outside the search box) |
 | Enter | Open |
 | Ctrl+Enter | Open file location |
-| F5 | Search the current tab again |
+| F5 | Read the index again: drives plugged in or taken out are picked up (also **Refresh** in the `/` menu) |
 | ⌘Q · ⌘H · ⌥⌘H (macOS) | Quit Spotty · Hide it · Hide the other apps (also in the Spotty menu) |
 | The hotkey you pick (notification area or menu bar icon → Hotkey…) | Bring Spotty to the front from anywhere |
 
