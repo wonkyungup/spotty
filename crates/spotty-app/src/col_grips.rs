@@ -5,7 +5,6 @@
 //! same way: the table reads the new widths from its delegate on refresh.
 
 use std::cell::Cell;
-use std::rc::Rc;
 
 use gpui::*;
 use gpui_component::table::TableState;
@@ -17,13 +16,17 @@ const GRIP: Pixels = px(6.);
 /// The header's height: a small table's row height.
 const HEADER_HEIGHT: Pixels = px(30.);
 
-/// The grip being dragged: which column, and how far right of its border
-/// the pointer pressed (set when the drag starts).
-#[derive(Clone)]
-struct ColResize {
-    ix: usize,
-    grab: Rc<Cell<Pixels>>,
+thread_local! {
+    /// Where the pointer pressed a grip, and the column's width then. Kept
+    /// out of the grips themselves: the view is drawn again between the
+    /// press and the start of the drag a few pixels later, so state made
+    /// while drawing would be new by then. One pointer, so one press.
+    static PRESS: Cell<(Pixels, Pixels)> = const { Cell::new((px(0.), px(0.))) };
 }
+
+/// The grip being dragged: which column.
+#[derive(Clone)]
+struct ColResize(usize);
 
 struct Invisible;
 
@@ -52,10 +55,8 @@ pub fn render(table: &Entity<TableState<ResultsTable>>, cx: &App) -> impl IntoEl
             .w(GRIP * 2.)
             .occlude()
             .cursor_col_resize()
-            .on_drag(ColResize { ix, grab: Rc::new(Cell::new(px(0.))) }, |drag, offset, _, cx| {
-                drag.grab.set(offset.x - GRIP);
-                cx.new(|_| Invisible)
-            })
+            .on_mouse_down(MouseButton::Left, move |e, _, _| PRESS.set((e.position.x, width)))
+            .on_drag(ColResize(ix), |_, _, _, cx| cx.new(|_| Invisible))
     });
 
     let table = table.clone();
@@ -68,17 +69,16 @@ pub fn render(table: &Entity<TableState<ResultsTable>>, cx: &App) -> impl IntoEl
         .h(HEADER_HEIGHT)
         .overflow_hidden()
         .on_drag_move(move |e: &DragMoveEvent<ColResize>, _, cx| {
-            let drag = e.drag(cx).clone();
+            let ix = e.drag(cx).0;
+            let (press_x, press_width) = PRESS.get();
+            let width = press_width + (e.event.position.x - press_x);
             table.update(cx, |state, cx| {
                 let mut widths: Vec<Pixels> = (0..).map_while(|ix| state.col_width(ix)).collect();
-                let Some(&old) = widths.get(drag.ix) else { return };
-                let left = widths[..drag.ix].iter().fold(px(0.), |sum, &w| sum + w);
-                let scroll_x = state.horizontal_scroll_handle.offset().x;
-                let width = e.event.position.x - drag.grab.get() - e.bounds.left() - scroll_x - left;
+                let Some(&old) = widths.get(ix) else { return };
                 if (f32::from(width) - f32::from(old)).abs() < 0.5 {
                     return;
                 }
-                widths[drag.ix] = width;
+                widths[ix] = width;
                 state.delegate_mut().set_column_widths(&widths);
                 state.refresh(cx);
                 cx.notify();
