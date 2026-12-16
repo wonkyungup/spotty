@@ -36,7 +36,7 @@ File Explorer search is slow, and Windows Search only covers the folders it has 
 Spotty keeps the **name of every file and folder on your drives** in memory and narrows the list down while you type.
 
 - **Fast indexing**: on Windows, reads the NTFS Master File Table (MFT) directly, so the whole C: drive (about 1.6M entries) is indexed in about 6 seconds. On macOS, reads folders in parallel with `getattrlistbulk`: the whole disk (about 1.7M entries) in about 10 seconds.
-- **Every drive** (Windows): all of the machine's fixed disks and USB drives are searched, with nothing to pick. The status bar says which one is being read (`Reading drive D:…`). NTFS drives are read through their MFT; others (FAT, exFAT) are walked folder by folder.
+- **Every drive** (Windows): all of the machine's fixed disks and USB drives are searched, with nothing to pick. A USB drive plugged in while Spotty runs is read and added within seconds, and one taken out is dropped; the other drives are left as they are. The status bar says which drive is being read (`Reading drive E:…`). Fixed NTFS drives are read through their MFT and followed live; USB drives and FAT or exFAT drives are walked folder by folder, so Windows can still eject them.
 - **Instant restarts**: the index is saved to disk, so from the second launch on the list appears in under a second. A drive that changed too much while Spotty was closed, or was just plugged in, is read again in the background while the others are already searchable.
 - **Live updates**: files you create, delete or rename show up at once on Windows (well under a tenth of a second) and within about a second on macOS, by following the NTFS change journal (USN Journal) on Windows and FSEvents on macOS. Only what changed is put into the results, so even a build writing thousands of files costs little. On macOS, changes made while Spotty was closed are caught up from FSEvents' history on the next launch.
 - **Steady**: the change journal also reports changes to a drive's root folder; those never move it, so the index cannot loop. Settings are written aside and swapped in, so they survive the app being ended mid-write.
@@ -64,6 +64,7 @@ Spotty keeps the **name of every file and folder on your drives** in memory and 
 | `*.log` · `report?.txt` | the **whole** name fits the pattern: `*` any run of characters, `?` one |
 | `ext:pdf` · `ext:pdf;docx` | files with one of these extensions |
 | `path:projects` · `path:"program files"` · `src\main` | the full path (folders and name) contains it; a word with `\` or `/` is matched against paths |
+| `d:` | everything on drive D:, like `d:\` |
 | `kind:image` · `kind:document;video` | files of a kind: `image`, `document`, `video`, `audio`, `archive`, `program`, `code` (by extension) |
 | `type:file` · `type:folder` | only files, or only folders |
 | `size:>100mb` · `size:<1kb` · `size:10mb..1gb` | files by size; `size:100mb` alone means that much or more, `size:empty` finds empty files |
@@ -251,7 +252,6 @@ On macOS, building needs the Xcode command line tools and the Metal toolchain (`
 
 - macOS: file icons, choosing volumes
 - Code signing (Windows; a Developer ID and a Homebrew tap for macOS)
-- Drives plugged in or unplugged while Spotty runs: they are picked up on the next start
 
 ## Code signing
 

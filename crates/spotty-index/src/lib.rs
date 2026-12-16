@@ -389,6 +389,16 @@ impl Index {
         root
     }
 
+    /// The whole drives in the index (like `D:\`), with their root entries.
+    #[cfg(windows)]
+    fn drive_roots(&self) -> Vec<(EntryId, PathBuf)> {
+        (self.entries.iter().enumerate())
+            .filter(|(_, e)| e.parent == NO_PARENT && !e.deleted())
+            .map(|(id, e)| (id as EntryId, PathBuf::from(self.name_of(e).to_ascii_uppercase())))
+            .filter(|(_, root)| is_drive_root(root))
+            .collect()
+    }
+
     /// Drops every entry under these roots (the roots too).
     #[cfg(windows)]
     fn delete_roots(&mut self, gone: &[EntryId]) {
@@ -596,6 +606,12 @@ fn start_scan(
             #[cfg(any(windows, target_os = "macos"))]
             if cached && let Some(rest) = load_cached(&roots) {
                 p.used_mft.store(true, Ordering::Relaxed);
+                // Named before the saved drives show, so [`follow_drives`]
+                // never takes the drives still to read for plugged-in ones.
+                #[cfg(windows)]
+                if let Some(first) = rest.iter().find(|r| is_drive_root(r)) {
+                    p.reading.store(ntfs::drive_letter(first) as u32, Ordering::Relaxed);
+                }
                 p.done.store(true, Ordering::Release);
                 log(&format!("index: {}", index.read().unwrap().memory_report()));
                 shown = true;
@@ -608,12 +624,8 @@ fn start_scan(
                 #[cfg(windows)]
                 if is_drive_root(&root) {
                     p.reading.store(ntfs::drive_letter(&root) as u32, Ordering::Relaxed);
-                    match ntfs::scan_volume(&root, &index, &p) {
-                        Ok(()) => {
-                            p.used_mft.store(true, Ordering::Relaxed);
-                            continue;
-                        }
-                        Err(err) => eprintln!("MFT scan of {} failed ({err}); walking folders", root.display()),
+                    if read_drive(&root, &index, &p) {
+                        continue;
                     }
                 }
                 walk::scan_root(&root, &excluded, &index, &p);
@@ -711,25 +723,125 @@ pub fn local_drives() -> Vec<Drive> {
     drives
 }
 
-/// Starts over with other roots (drives added or removed), using the saved
-/// index for those it holds. Ids from before are invalid afterwards.
-pub fn restart(roots: Vec<PathBuf>, excluded: Vec<PathBuf>, index: Arc<RwLock<Index>>, progress: Arc<ScanProgress>) {
-    *write_index(&index) = Index::default();
-    progress.entries.store(0, Ordering::Relaxed);
-    progress.used_mft.store(false, Ordering::Relaxed);
-    progress.live.store(false, Ordering::Relaxed);
-    progress.done.store(false, Ordering::SeqCst);
-    progress.reading.store(0, Ordering::Relaxed);
-    progress.epoch.fetch_add(1, Ordering::SeqCst);
-    start_scan(roots, excluded, index, progress, true);
-}
-
 /// `C:\` and the like.
 #[cfg(windows)]
 fn is_drive_root(p: &Path) -> bool {
     let s = p.to_string_lossy();
     let b = s.as_bytes();
     b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+}
+
+/// Whether a drive can be taken out (a USB stick or card).
+#[cfg(windows)]
+fn is_removable(root: &Path) -> bool {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows::core::HSTRING;
+    const DRIVE_REMOVABLE: u32 = 2;
+    unsafe { GetDriveTypeW(&HSTRING::from(root.as_os_str())) == DRIVE_REMOVABLE }
+}
+
+/// Reads a whole drive through its MFT and follows its change journal; false
+/// if it has to be walked instead. A drive that can be taken out is always
+/// walked: following its journal would keep it open, and Windows would then
+/// refuse to eject it.
+#[cfg(windows)]
+fn read_drive(root: &Path, index: &Arc<RwLock<Index>>, p: &Arc<ScanProgress>) -> bool {
+    if is_removable(root) {
+        return false;
+    }
+    match ntfs::scan_volume(root, index, p) {
+        Ok(()) => {
+            p.used_mft.store(true, Ordering::Relaxed);
+            true
+        }
+        Err(err) => {
+            eprintln!("MFT scan of {} failed ({err}); walking folders", root.display());
+            false
+        }
+    }
+}
+
+/// How often [`follow_drives`] looks for drives plugged in or taken out.
+#[cfg(windows)]
+const DRIVES_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Follows drives plugged in or taken out while Spotty runs: a new drive is
+/// read and added to what is there, a drive taken out is dropped. The other
+/// drives stay as they are, and so do the ids of their entries.
+#[cfg(windows)]
+pub fn follow_drives(index: Arc<RwLock<Index>>, progress: Arc<ScanProgress>) {
+    std::thread::Builder::new()
+        .name("spotty-drives".into())
+        .spawn(move || {
+            // Drives missing at the last look: one is dropped only when it
+            // is still missing at the next, not for a moment's hiccup.
+            let mut missing: Vec<PathBuf> = Vec::new();
+            loop {
+                std::thread::sleep(DRIVES_EVERY);
+                // Not while a scan runs: it reads the drives it was given.
+                if !progress.done.load(Ordering::Acquire) || progress.reading().is_some() {
+                    continue;
+                }
+                let drives = local_drives();
+                let present: Vec<PathBuf> = drives.iter().map(|d| d.root.clone()).collect();
+                let system = std::env::var("SystemDrive").map(|d| PathBuf::from(format!("{}\\", d.to_uppercase())));
+                let indexed = index.read().unwrap().drive_roots();
+                let now_missing: Vec<(EntryId, PathBuf)> = (indexed.iter())
+                    .filter(|(_, root)| !present.contains(root) && system.as_ref().ok() != Some(root))
+                    .cloned()
+                    .collect();
+                let gone: Vec<(EntryId, PathBuf)> =
+                    now_missing.iter().filter(|(_, root)| missing.contains(root)).cloned().collect();
+                missing = now_missing.into_iter().map(|(_, root)| root).collect();
+                if !gone.is_empty() {
+                    drop_drives(&gone, &index, &progress);
+                }
+                for root in present.iter().filter(|r| !indexed.iter().any(|(_, i)| i == *r)) {
+                    add_drive(root, &index, &progress);
+                }
+            }
+        })
+        .expect("failed to start the drive watcher");
+}
+
+/// Drops drives that were taken out, and everything on them.
+#[cfg(windows)]
+fn drop_drives(gone: &[(EntryId, PathBuf)], index: &RwLock<Index>, p: &ScanProgress) {
+    log(&format!("drives taken out: {:?}", gone.iter().map(|(_, r)| r).collect::<Vec<_>>()));
+    let ids: Vec<EntryId> = gone.iter().map(|&(id, _)| id).collect();
+    {
+        let mut idx = write_index(index);
+        idx.delete_roots(&ids);
+        // No longer followed: its journal watcher stops, and it is not saved.
+        for v in idx.volumes.iter_mut().filter(|v| ids.contains(&v.root)) {
+            v.journal = (0, 0);
+            v.record_ids = Vec::new();
+        }
+        // Results showing those entries are searched again.
+        idx.forget_changes();
+        p.entries.store(idx.live_len(), Ordering::Relaxed);
+    }
+    p.generation.fetch_add(1, Ordering::Release);
+}
+
+/// Reads a drive just plugged in and adds it to the index.
+#[cfg(windows)]
+fn add_drive(root: &Path, index: &Arc<RwLock<Index>>, p: &Arc<ScanProgress>) {
+    log(&format!("drive plugged in: {}", root.display()));
+    let epoch = p.epoch.load(Ordering::SeqCst);
+    p.reading.store(ntfs::drive_letter(root) as u32, Ordering::Relaxed);
+    if !read_drive(root, index, p) {
+        walk::scan_root(root, &[], index, p);
+    }
+    // A rescan started meanwhile: the index is a new one, read from scratch.
+    if p.epoch.load(Ordering::SeqCst) != epoch {
+        return;
+    }
+    write_index(index).forget_changes();
+    rebuild_ranks(index);
+    p.entries.store(index.read().unwrap().live_len(), Ordering::Relaxed);
+    p.reading.store(0, Ordering::Relaxed);
+    p.generation.fetch_add(1, Ordering::Release);
 }
 
 /// Takes the write lock without making readers queue behind it. On Windows a
@@ -767,6 +879,34 @@ mod tests {
             std::thread::yield_now();
         }
         index
+    }
+
+    /// A drive taken out is dropped with everything on it; the other drive
+    /// and its ids stay as they were, and results are searched again.
+    #[cfg(windows)]
+    #[test]
+    fn drop_a_drive() {
+        let mut idx = Index::default();
+        let q = idx.add(r"Q:\", NO_PARENT, true, 0, 0);
+        let kept = idx.add("kept.txt", q, false, 1, 0);
+        let r = idx.add(r"r:\", NO_PARENT, true, 0, 0);
+        let docs = idx.add("Docs", r, true, 0, 0);
+        idx.add("usb.txt", docs, false, 1, 0);
+        idx.volumes.push(Volume { letter: 'R', root: r, record_ids: vec![r, docs], journal: (9, 1) });
+        let roots: Vec<PathBuf> = idx.drive_roots().into_iter().map(|(_, root)| root).collect();
+        assert_eq!(roots, [PathBuf::from(r"Q:\"), PathBuf::from(r"R:\")]);
+        let seq = idx.change_seq();
+
+        let index = RwLock::new(idx);
+        let progress = ScanProgress::default();
+        drop_drives(&[(r, PathBuf::from(r"R:\"))], &index, &progress);
+        let idx = index.read().unwrap();
+        assert!(idx.search("usb").is_empty() && idx.search("docs").is_empty());
+        assert_eq!(idx.search("kept"), [kept]);
+        assert_eq!(idx.drive_roots(), [(q, PathBuf::from(r"Q:\"))]);
+        assert_eq!(progress.entries.load(Ordering::Relaxed), 2);
+        assert!(idx.changed_since(seq).is_none(), "results are searched again");
+        assert_eq!(idx.volumes[0].journal.0, 0, "no longer followed");
     }
 
     #[cfg(windows)]

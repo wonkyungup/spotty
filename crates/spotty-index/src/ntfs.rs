@@ -496,7 +496,7 @@ fn watch_journal(volume: File, slot: usize, index: Arc<RwLock<Index>>, progress:
     let mut last_save = std::time::Instant::now();
     let mut unsaved = false;
     loop {
-        if !current() {
+        if !current() || index.read().unwrap().volumes.get(slot).is_none_or(|v| v.journal.0 == 0) {
             return;
         }
         if unsaved && last_save.elapsed() >= SAVE_EVERY {
@@ -559,8 +559,10 @@ fn watch_journal(volume: File, slot: usize, index: Arc<RwLock<Index>>, progress:
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
     }
-    // A drive is no longer followed: offer a fresh scan.
-    if current() {
+    // A drive is no longer followed: offer a fresh scan. Not for a drive
+    // that was taken out (see `crate::drop_drives`): nothing is missed.
+    let taken_out = index.read().unwrap().volumes.get(slot).is_none_or(|v| v.journal.0 == 0);
+    if current() && !taken_out {
         progress.live.store(false, Ordering::Relaxed);
     }
 }
@@ -680,7 +682,10 @@ fn apply_run(changes: &[Change], usn: i64, index: &RwLock<Index>, slot: usize) {
             Op::Delete { id, record } => {
                 idx.mark_deleted(id);
                 idx.note_changed(id);
-                idx.volumes[slot].record_ids[record as usize] = NO_PARENT;
+                // Gone with its drive, if that was taken out meanwhile.
+                if let Some(r) = idx.volumes[slot].record_ids.get_mut(record as usize) {
+                    *r = NO_PARENT;
+                }
             }
             Op::Update { id, rename, .. } => {
                 if let Some((name, parent)) = rename {

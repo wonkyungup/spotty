@@ -1439,6 +1439,11 @@ fn main() {
     // In the background only for the whole machine: a copy started on some
     // folders goes away with its window.
     let in_tray = cfg!(any(windows, target_os = "macos")) && raw.is_empty();
+    // Whole drives: add a drive plugged in later, drop one taken out.
+    #[cfg(windows)]
+    if raw.is_empty() {
+        spotty_index::follow_drives(index.clone(), progress.clone());
+    }
     let roots = Arc::new(RwLock::new(roots));
     let shared = Shared { index, progress, roots, excluded, args: raw };
 

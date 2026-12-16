@@ -228,6 +228,12 @@ impl Query {
         } else if let Some(v) = strip_any(&lower, &["dm:", "modified:", "날짜:"]) {
             let (from, to) = parse_modified(v, now)?;
             Filter::Modified(from, to)
+        } else if let [letter, b':'] = lower.as_bytes()
+            && letter.is_ascii_alphabetic()
+        {
+            // `d:` alone: everything on that drive, as `d:\` finds. Names
+            // never hold a colon, so as a name it would find nothing.
+            Filter::Path(format!("{}:{}", *letter as char, std::path::MAIN_SEPARATOR))
         } else if lower.contains(['\\', '/']) {
             Filter::Path(normalize_path(&lower))
         } else if lower.is_empty() {
@@ -602,6 +608,17 @@ mod tests {
         assert_eq!(filter("type:folder"), Some(Filter::Dir(true)));
         assert_eq!(filter("type:파일"), Some(Filter::Dir(false)));
         assert_eq!(filter("type:"), None);
+    }
+
+    /// `d:` finds what `d:\` does: everything on that drive.
+    #[test]
+    fn drive_letter() {
+        let filter = |q: &str| Query::parse(q).terms.into_iter().next().and_then(|t| t.any.into_iter().next());
+        assert_eq!(filter("D:"), filter(r"d:\"));
+        assert_eq!(filter("d:"), Some(Filter::Path(normalize_path(r"d:\"))));
+        // Longer prefixes stay what they were.
+        assert_eq!(filter("dm:"), None);
+        assert_eq!(filter("1:"), Some(Filter::Name("1:".into())));
     }
 
     #[test]
