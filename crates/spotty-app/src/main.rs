@@ -374,12 +374,14 @@ impl Spotty {
             self.follow_pointer(Some(at), window, cx);
             return;
         }
-        // The first tab is drawn at (6, 5) in a window.
+        // The first tab is drawn at (6, 5) in a window. Held by its middle
+        // height, like the macOS window below: the pointer has left the strip
+        // by now, and keeping that distance would leave the tab trailing well
+        // above it.
         #[cfg(windows)]
-        // Held by its middle height, like the macOS window below: the pointer
-        // has left the strip by now, and keeping that distance would leave
-        // the tab trailing well above it.
         let client = window.bounds().origin + pos - point(grab, px(14.)) - point(px(6.), px(5.));
+        #[cfg(not(windows))]
+        let _ = pos;
         let size = window.bounds().size;
         // Opened right under the pointer, so it never shows elsewhere first.
         #[cfg(windows)]
