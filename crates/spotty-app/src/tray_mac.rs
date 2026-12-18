@@ -33,6 +33,8 @@ pub enum TrayEvent {
     Show,
     /// Open the hotkey dialog.
     Hotkey,
+    /// Open the About window.
+    About,
     Quit,
 }
 
@@ -44,6 +46,7 @@ const MENU_KEEP: isize = 2;
 const MENU_AUTOSTART: isize = 3;
 const MENU_QUIT: isize = 4;
 const MENU_HOTKEY: isize = 5;
+const MENU_ABOUT: isize = 6;
 
 static EVENTS: Mutex<Option<Sender<TrayEvent>>> = Mutex::new(None);
 
@@ -66,6 +69,7 @@ define_class!(
             match sender.tag() {
                 MENU_OPEN => send(TrayEvent::Show),
                 MENU_HOTKEY => send(TrayEvent::Hotkey),
+                MENU_ABOUT => send(TrayEvent::About),
                 MENU_KEEP => settings::update(|s| s.background = !s.background),
                 MENU_AUTOSTART => set_autostart(!autostart_enabled()),
                 MENU_QUIT => send(TrayEvent::Quit),
@@ -134,6 +138,7 @@ fn fill_menu(menu: &NSMenu, target: &TrayTarget) {
     menu.addItem(&menu_item(mtm, target, t.tray_keep_running, MENU_KEEP, Some(settings::get().background)));
     menu.addItem(&menu_item(mtm, target, t.mac_autostart, MENU_AUTOSTART, Some(autostart_enabled())));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
+    menu.addItem(&menu_item(mtm, target, t.tray_about, MENU_ABOUT, None));
     menu.addItem(&menu_item(mtm, target, t.tray_quit, MENU_QUIT, None));
 }
 

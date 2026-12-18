@@ -36,6 +36,8 @@ pub enum TrayEvent {
     Show,
     /// Open the hotkey dialog.
     Hotkey,
+    /// Open the About window.
+    About,
     Quit,
 }
 
@@ -53,6 +55,7 @@ const MENU_KEEP: u32 = 2;
 const MENU_AUTOSTART: u32 = 3;
 const MENU_QUIT: u32 = 4;
 const MENU_HOTKEY: u32 = 5;
+const MENU_ABOUT: u32 = 6;
 
 /// The hidden window, once it exists.
 static HWND_RAW: AtomicIsize = AtomicIsize::new(0);
@@ -297,13 +300,14 @@ unsafe fn show_menu(hwnd: HWND) {
             Some(h) => format!("{} ({})", t.tray_hotkey, h.label()),
             None => format!("{} ({})", t.tray_hotkey, t.hotkey_off),
         };
-        let items: [Option<(u32, &str, _)>; 7] = [
+        let items: [Option<(u32, &str, _)>; 8] = [
             Some((MENU_OPEN, t.tray_open, MF_STRING)),
             None,
             Some((MENU_HOTKEY, hotkey.as_str(), MF_STRING)),
             Some((MENU_KEEP, t.tray_keep_running, MF_STRING | check(keep))),
             Some((MENU_AUTOSTART, t.tray_autostart, MF_STRING | check(autostart))),
             None,
+            Some((MENU_ABOUT, t.tray_about, MF_STRING)),
             Some((MENU_QUIT, t.tray_quit, MF_STRING)),
         ];
         for (pos, item) in items.into_iter().enumerate() {
@@ -327,6 +331,7 @@ unsafe fn show_menu(hwnd: HWND) {
         match cmd.0 as u32 {
             MENU_OPEN => send(TrayEvent::Show),
             MENU_HOTKEY => send(TrayEvent::Hotkey),
+            MENU_ABOUT => send(TrayEvent::About),
             MENU_KEEP => settings::update(|s| s.background = !keep),
             MENU_AUTOSTART => set_autostart(!autostart),
             MENU_QUIT => send(TrayEvent::Quit),

@@ -8,6 +8,8 @@
 //! a search box where the address bar would be, a toolbar, a details table,
 //! an optional details pane on the right and a status bar.
 
+#[cfg(any(windows, target_os = "macos"))]
+mod about;
 mod chips;
 mod col_grips;
 mod hotkey;
@@ -1631,6 +1633,7 @@ fn main() {
                         cx.update(|cx| match event {
                             tray::TrayEvent::Show => show_window(shared, cx),
                             tray::TrayEvent::Hotkey => hotkey_dialog::open(cx),
+                            tray::TrayEvent::About => about::open(cx),
                             tray::TrayEvent::Quit => quit(cx),
                         });
                     }
