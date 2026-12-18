@@ -1,7 +1,7 @@
 ﻿; Spotty installer for Windows (Inno Setup 6).
 ;
 ; Build from the repository root after `cargo build --release`:
-;   iscc /DAppVersion=1.0.2 installer\spotty.iss
+;   iscc /DAppVersion=1.0.3 installer\spotty.iss
 ; The installer lands in target\installer\Spotty-Setup-<version>-x64.exe. For
 ; ARM64, build with --target aarch64-pc-windows-msvc and pass
 ;   /DArch=arm64 /DSourceExe=..\target\aarch64-pc-windows-msvc\release\spotty.exe
@@ -12,7 +12,7 @@
 ; entry, and asks whether to delete the settings and the saved index.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.2"
+  #define AppVersion "1.0.3"
 #endif
 #ifndef Arch
   #define Arch "x64"
