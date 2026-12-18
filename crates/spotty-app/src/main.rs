@@ -81,8 +81,9 @@ struct TabDrag {
     start: Point<Pixels>,
     /// Where along the tab it is held, so the tab stays under the pointer.
     grab: Pixels,
-    /// The pointer, along the strip.
+    /// The pointer.
     x: Pixels,
+    y: Pixels,
     /// Moved far enough to count as a drag rather than a click.
     active: bool,
     /// Currently outside the tab strip: dropping here tears the tab off.
@@ -91,9 +92,31 @@ struct TabDrag {
 
 /// Pointer travel before a press on a tab becomes a drag.
 const DRAG_THRESHOLD: f32 = 6.;
-/// How far above or below the tab strip the pointer may stray and still
-/// reorder tabs instead of tearing one off.
-const STRIP_SLACK: f32 = 24.;
+/// How far below the tab strip the pointer may stray, the tab following it,
+/// and still reorder tabs instead of tearing one off. Above, the title bar
+/// leaves no room to follow: leaving the window there tears it off at once.
+const STRIP_SLACK: f32 = 36.;
+/// How long a tab takes to glide into its slot.
+const SETTLE_TIME: Duration = Duration::from_millis(160);
+
+/// A tab gliding from where it was drawn to its slot in the strip.
+struct Settle {
+    tab: EntityId,
+    /// Its distance from the slot when it set off.
+    from: Point<Pixels>,
+    start: Instant,
+    /// Drawn over its neighbours: the tab just let go of.
+    raised: bool,
+}
+
+impl Settle {
+    /// Its distance from the slot now, easing out; None once there.
+    fn offset(&self, now: Instant) -> Option<Point<Pixels>> {
+        let t = now.saturating_duration_since(self.start).as_secs_f32() / SETTLE_TIME.as_secs_f32();
+        let k = (1. - t).powi(3);
+        (t < 1.).then(|| point(self.from.x * k, self.from.y * k))
+    }
+}
 
 struct Spotty {
     index: Arc<RwLock<Index>>,
@@ -106,6 +129,8 @@ struct Spotty {
     /// user has been still for a moment, so rows never shift mid-scroll.
     last_interaction: Instant,
     drag: Option<TabDrag>,
+    /// Tabs gliding into their slots after a reorder or a drop.
+    settling: Vec<Settle>,
     /// Where the tab strip and each tab were last drawn (window coordinates).
     strip_bounds: Bounds<Pixels>,
     tab_bounds: Vec<Bounds<Pixels>>,
@@ -188,6 +213,7 @@ impl Spotty {
             show_details: false,
             last_interaction: Instant::now(),
             drag: None,
+            settling: Vec::new(),
             strip_bounds: Bounds::default(),
             tab_bounds: Vec::new(),
             _carry: None,
@@ -244,6 +270,7 @@ impl Spotty {
         let in_strip = self.strip_contains(pos);
         let Some(drag) = &mut self.drag else { return };
         drag.x = pos.x;
+        drag.y = pos.y;
         if !drag.active {
             let d = pos - drag.start;
             if d.x.abs() < px(DRAG_THRESHOLD) && d.y.abs() < px(DRAG_THRESHOLD) {
@@ -252,8 +279,8 @@ impl Spotty {
             drag.active = true;
         }
         if !in_strip {
-            let ix = drag.ix;
-            self.tear_off(ix, pos, window, cx);
+            let (ix, grab) = (drag.ix, drag.grab);
+            self.tear_off(ix, grab, pos, window, cx);
             return;
         }
         // Reorder in place: the tab slides with the pointer and takes the
@@ -263,6 +290,20 @@ impl Spotty {
         let target =
             self.tab_bounds.iter().position(|b| middle < b.right()).or_else(|| self.tab_bounds.len().checked_sub(1));
         if let Some(target) = target.filter(|&t| t != drag.ix && t < self.tabs.len()) {
+            // Where each neighbour is drawn now, so it glides from there to
+            // its new slot instead of jumping.
+            let now = Instant::now();
+            let drawn: Vec<(EntityId, Pixels)> = self
+                .tabs
+                .iter()
+                .zip(&self.tab_bounds)
+                .map(|(t, b)| {
+                    let id = t.entity_id();
+                    let glide = self.settling.iter().find(|s| s.tab == id).and_then(|s| s.offset(now));
+                    (id, b.left() + glide.map_or(px(0.), |g| g.x))
+                })
+                .collect();
+            let held = self.tabs[drag.ix].entity_id();
             let tab = self.tabs.remove(drag.ix);
             self.tabs.insert(target, tab);
             // Keep the same tab active.
@@ -276,14 +317,42 @@ impl Spotty {
                 self.active
             };
             drag.ix = target;
+            for (tab, slot) in self.tabs.iter().zip(&self.tab_bounds) {
+                let id = tab.entity_id();
+                let Some(&(_, was)) = drawn.iter().find(|(t, _)| *t == id).filter(|_| id != held) else { continue };
+                self.settling.retain(|s| s.tab != id);
+                self.settling.push(Settle {
+                    tab: id,
+                    from: point(was - slot.left(), px(0.)),
+                    start: now,
+                    raised: false,
+                });
+            }
         }
         cx.notify();
+    }
+
+    /// How far the held tab is drawn from its slot: under the pointer, kept
+    /// along the strip, and lifted with it up to the top of the window or
+    /// down to where it tears off.
+    fn held_offset(&self, d: &TabDrag) -> Option<Point<Pixels>> {
+        let b = self.tab_bounds.get(d.ix)?;
+        let lo = self.strip_bounds.left() + px(4.);
+        let hi = (self.strip_bounds.right() - b.size.width - px(40.)).max(lo);
+        let y = (d.y - d.start.y).clamp(-b.top(), px(STRIP_SLACK));
+        Some(point((d.x - d.grab).clamp(lo, hi) - b.left(), y))
     }
 
     fn drag_end(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else { return };
         cx.notify();
         if drag.active {
+            // Let go: the tab glides from under the pointer into its slot.
+            if let (Some(from), Some(tab)) = (self.held_offset(&drag), self.tabs.get(drag.ix)) {
+                let id = tab.entity_id();
+                self.settling.retain(|s| s.tab != id);
+                self.settling.push(Settle { tab: id, from, start: Instant::now(), raised: true });
+            }
             // The press was a drag, not a click on the tab.
             cx.stop_propagation();
         }
@@ -291,28 +360,39 @@ impl Spotty {
 
     /// The tab leaves the strip: it becomes a window under the pointer that
     /// keeps following it. A window's only tab takes the window along.
-    fn tear_off(&mut self, ix: usize, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn tear_off(&mut self, ix: usize, grab: Pixels, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.drag = None;
         cx.notify();
-        // Where the pointer holds the tab, so the new window's tab sits there.
-        let grab = self.tab_bounds.get(ix).map_or(point(px(20.), px(16.)), |b| pos - b.origin);
+        // Where along the tab it was picked up: the new window's tab sits
+        // there under the pointer, however far it slid along the strip.
         if self.tabs.len() == 1 {
             // Held by its middle height, wherever the pointer was when it
             // left the strip.
-            let at = point(grab.x, px(14.)) + self.tab_bounds.get(ix).map_or(point(px(6.), px(5.)), |b| b.origin);
+            let at = point(grab, px(14.)) + self.tab_bounds.get(ix).map_or(point(px(6.), px(5.)), |b| b.origin);
             self.follow_pointer(Some(at), window, cx);
             return;
         }
         // The first tab is drawn at (6, 5) in a window.
         #[cfg(windows)]
-        let client = window.bounds().origin + pos - grab - point(px(6.), px(5.));
+        // Held by its middle height, like the macOS window below: the pointer
+        // has left the strip by now, and keeping that distance would leave
+        // the tab trailing well above it.
+        let client = window.bounds().origin + pos - point(grab, px(14.)) - point(px(6.), px(5.));
         let size = window.bounds().size;
+        // Opened right under the pointer, so it never shows elsewhere first.
+        #[cfg(windows)]
+        let origin = Some(win::open_origin(window, client));
+        #[cfg(not(windows))]
+        let origin: Option<Point<Pixels>> = None;
         let seed = self.take_tab(ix, window, cx);
         let shared = self.shared.clone();
         cx.spawn(async move |_, cx| {
             let opened = cx.update(|cx| {
-                // Opened anywhere that fits; moved under the pointer below.
-                let bounds = Bounds::centered(None, size, cx);
+                // Elsewhere opened anywhere that fits; moved under the pointer below.
+                let bounds = match origin {
+                    Some(origin) => Bounds::new(origin, size),
+                    None => Bounds::centered(None, size, cx),
+                };
                 open_spotty_window(shared, vec![seed], Some(WindowBounds::Windowed(bounds)), cx)
             });
             let Ok(handle) = opened.await else { return };
@@ -321,11 +401,9 @@ impl Spotty {
                 .update(cx, |_, window, cx| {
                     let view =
                         cx.global::<Windows>().0.iter().find(|(h, _)| *h == handle).and_then(|(_, v)| v.upgrade());
-                    #[cfg(windows)]
-                    win::place_client(window, client);
                     // The first tab is drawn at (6, 5); held by its middle
                     // height, wherever the pointer was when it left the strip.
-                    let at = point(grab.x, px(14.)) + point(px(6.), px(5.));
+                    let at = point(grab, px(14.)) + point(px(6.), px(5.));
                     if let Some(view) = view {
                         view.update(cx, |v, cx| v.follow_pointer(Some(at), window, cx));
                     }
@@ -335,30 +413,32 @@ impl Spotty {
         .detach();
     }
 
-    /// The window follows the pointer until the button is released: handed
-    /// to Windows' own move loop, or on macOS moved under the pointer every
-    /// frame. `at`: where in the window the pointer holds it, if it is new
-    /// and still to be placed under it.
+    /// The window follows the pointer until the button is released, moved
+    /// under it every frame. `at`: where in the window the pointer holds it,
+    /// if it is new and still to be placed under it.
     fn follow_pointer(&mut self, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(windows)]
-        {
-            let _ = (at, cx);
-            if let Some(hwnd) = win::hwnd(window) {
-                win::begin_os_move(hwnd);
-            }
-        }
+        let (carried, held): (_, fn() -> bool) =
+            (win::Carried::at(window, at.unwrap_or_else(|| point(px(20.), px(19.)))), win::left_button_down);
         #[cfg(target_os = "macos")]
-        {
-            let carried = match at {
+        let (carried, held): (_, fn() -> bool) = (
+            match at {
                 Some(at) => mac::Carried::at(window, at),
                 None => mac::Carried::here(window),
-            };
+            },
+            mac::left_button_down,
+        );
+        #[cfg(any(windows, target_os = "macos"))]
+        {
             let Some(carried) = carried else { return };
             self._carry = Some(cx.spawn_in(window, async move |_, cx| {
-                while mac::left_button_down() {
+                while held() {
                     carried.step();
-                    cx.background_executor().timer(Duration::from_millis(8)).await;
+                    cx.background_executor().timer(Duration::from_millis(4)).await;
                 }
+                carried.step();
+                // Let go: the window it became is the one to type in.
+                cx.update(|window, _| window.activate_window()).ok();
             }));
         }
         #[cfg(not(any(windows, target_os = "macos")))]
@@ -367,10 +447,7 @@ impl Spotty {
 
     fn strip_contains(&self, pos: Point<Pixels>) -> bool {
         let b = self.strip_bounds;
-        pos.x >= b.left()
-            && pos.x < b.right()
-            && pos.y >= b.top() - px(STRIP_SLACK)
-            && pos.y < b.bottom() + px(STRIP_SLACK)
+        pos.x >= b.left() && pos.x < b.right() && pos.y >= px(0.) && pos.y < b.bottom() + px(STRIP_SLACK)
     }
 
     fn scanning(&self) -> bool {
@@ -634,18 +711,19 @@ impl Spotty {
 
     /// 1Terminal's IntelliJ-style tab bar: rounded pills, the active one
     /// filled and outlined so it stands out in both themes.
-    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tab_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(cx);
         let me = cx.entity().downgrade();
         let tab_count = self.tabs.len();
         let dragging = self.drag.as_ref().filter(|d| d.active).map(|d| (d.ix, d.outside));
         // The held tab is drawn where the pointer has it, within the strip.
-        let slide = self.drag.as_ref().filter(|d| d.active).and_then(|d| {
-            let b = self.tab_bounds.get(d.ix)?;
-            let lo = self.strip_bounds.left() + px(4.);
-            let hi = (self.strip_bounds.right() - b.size.width - px(40.)).max(lo);
-            Some((d.ix, (d.x - d.grab).clamp(lo, hi) - b.left()))
-        });
+        let slide = self.drag.as_ref().filter(|d| d.active).and_then(|d| Some((d.ix, self.held_offset(d)?)));
+        // Tabs still gliding into their slots; the next frame moves them on.
+        let now = Instant::now();
+        self.settling.retain(|s| s.offset(now).is_some() && self.tabs.iter().any(|t| t.entity_id() == s.tab));
+        if !self.settling.is_empty() {
+            window.request_animation_frame();
+        }
         let mut strip =
             h_flex().relative().h(px(42.)).px_1().flex_none().bg(p.bar_bg).border_b_1().border_color(p.bar_divider);
         for (ix, tab) in self.tabs.iter().enumerate() {
@@ -653,13 +731,15 @@ impl Spotty {
             let title = tab.read(cx).title();
             let lifted = dragging.is_some_and(|(d, _)| d == ix);
             let torn = dragging.is_some_and(|(d, out)| d == ix && out);
-            let offset = slide.filter(|(d, _)| *d == ix).map(|(_, o)| o);
+            let glide = self.settling.iter().find(|s| s.tab == tab.entity_id());
+            let raised = lifted || glide.is_some_and(|s| s.raised);
+            let offset = slide.filter(|(d, _)| *d == ix).map(|(_, o)| o).or_else(|| glide.and_then(|s| s.offset(now)));
             let me = me.clone();
             let pill = h_flex()
                 .id(("tab", ix))
                 .relative()
-                .when_some(offset, |d, o| d.left(o))
-                .when(lifted, |d| d.shadow_md().bg(p.tab_active))
+                .when_some(offset, |d, o| d.left(o.x).top(o.y))
+                .when(raised, |d| d.shadow_md().bg(p.tab_active))
                 .when(torn, |d| d.opacity(0.45))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -670,6 +750,7 @@ impl Spotty {
                             start: e.position,
                             grab: e.position.x - left,
                             x: e.position.x,
+                            y: e.position.y,
                             active: false,
                             outside: false,
                         });
@@ -681,7 +762,7 @@ impl Spotty {
                         move |bounds, _, cx| {
                             // Its place in the strip, without the slide.
                             let mut bounds = bounds;
-                            bounds.origin.x -= offset.unwrap_or_default();
+                            bounds.origin -= offset.unwrap_or_default();
                             me.update(cx, |this, _| {
                                 this.tab_bounds.resize(tab_count, Bounds::default());
                                 if let Some(b) = this.tab_bounds.get_mut(ix) {
@@ -736,7 +817,11 @@ impl Spotty {
                         .child(Icon::new(IconName::Close).size(px(14.))),
                 );
             // Painted last, so the held tab passes over its neighbours.
-            strip = if offset.is_some() { strip.child(deferred(pill).with_priority(1)) } else { strip.child(pill) };
+            strip = if raised && offset.is_some() {
+                strip.child(deferred(pill).with_priority(1))
+            } else {
+                strip.child(pill)
+            };
         }
         strip
             .child(
@@ -1159,7 +1244,7 @@ impl Spotty {
 }
 
 impl Render for Spotty {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.active_tab().clone();
         let (input, table, results, selected) = {
             let t = tab.read(cx);
@@ -1241,7 +1326,7 @@ impl Render for Spotty {
             .text_color(theme.foreground)
             .capture_key_down(cx.listener(Self::on_key_down))
             .child(drag_layer)
-            .child(self.render_tab_strip(cx))
+            .child(self.render_tab_strip(window, cx))
             // Where Explorer has its address bar.
             .child(
                 div()

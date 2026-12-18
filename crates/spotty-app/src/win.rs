@@ -473,10 +473,7 @@ pub fn reveal(paths: &[std::path::PathBuf]) {
 // ---- Moving windows with the pointer (tab tear-off) --------------------------
 
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, PostMessageW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_SYSCOMMAND,
-};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos};
 
 /// The native handle of a gpui window.
 pub fn hwnd(window: &gpui::Window) -> Option<HWND> {
@@ -499,30 +496,87 @@ pub fn restore(window: &gpui::Window) {
     }
 }
 
-/// Hands the window to Windows' own move loop, as if its title bar had been
-/// grabbed: it follows the pointer until the left button is released.
-pub fn begin_os_move(hwnd: HWND) {
-    // SC_MOVE | HTCAPTION: move with the mouse.
-    const SC_DRAGMOVE: usize = 0xF012;
-    unsafe {
-        let _ = ReleaseCapture();
-        let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(SC_DRAGMOVE), LPARAM(0));
+/// Whether the left mouse button is held now.
+pub fn left_button_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 }
+}
+
+/// A window kept under the pointer, moved there every frame while the
+/// button is held. Windows' own move loop (SC_MOVE) would fix the
+/// distance to the pointer when it starts, a moment after the window opens:
+/// a quick drag leaves the window trailing behind the pointer.
+pub struct Carried {
+    hwnd: HWND,
+    /// From the pointer to the window's top-left corner (device pixels).
+    dx: i32,
+    dy: i32,
+}
+
+impl Carried {
+    /// The window placed so the pointer is at `at` in its client area
+    /// (logical pixels).
+    pub fn at(window: &gpui::Window, at: gpui::Point<gpui::Pixels>) -> Option<Carried> {
+        let hwnd = hwnd(window)?;
+        let scale = window.scale_factor();
+        let mut outer = RECT::default();
+        let mut inner = POINT::default();
+        unsafe {
+            GetWindowRect(hwnd, &mut outer).ok()?;
+            if !ClientToScreen(hwnd, &mut inner).as_bool() {
+                return None;
+            }
+        }
+        let dx = (inner.x - outer.left) + (at.x.as_f32() * scale) as i32;
+        let dy = (inner.y - outer.top) + (at.y.as_f32() * scale) as i32;
+        let carried = Carried { hwnd, dx, dy };
+        carried.step();
+        Some(carried)
+    }
+
+    /// Moves the window under the pointer.
+    pub fn step(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut pt = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut pt).is_ok() {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    pt.x - self.dx,
+                    pt.y - self.dy,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
     }
 }
 
-/// Moves a window so its client area starts at `client` (screen, logical
-/// pixels), wherever its frame and title bar are.
-pub fn place_client(window: &gpui::Window, client: gpui::Point<gpui::Pixels>) {
-    let Some(hwnd) = hwnd(window) else { return };
-    let scale = window.scale_factor();
+/// The origin to open a new window at so its client area starts at `client`
+/// (screen, logical pixels), measured on `like`, a window with the same frame.
+/// gpui grows the bounds it is given by the frame split evenly on each side,
+/// while the title bar is all on top: given `client` alone, the new window
+/// would open half a title bar too high and have to jump into place.
+pub fn open_origin(like: &gpui::Window, client: gpui::Point<gpui::Pixels>) -> gpui::Point<gpui::Pixels> {
+    let Some(hwnd) = hwnd(like) else { return client };
+    let scale = like.scale_factor();
     unsafe {
         let mut outer = RECT::default();
+        let mut client_rect = RECT::default();
         let mut inner = POINT::default();
-        if GetWindowRect(hwnd, &mut outer).is_err() || !ClientToScreen(hwnd, &mut inner).as_bool() {
-            return;
+        if GetWindowRect(hwnd, &mut outer).is_err()
+            || windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client_rect).is_err()
+            || !ClientToScreen(hwnd, &mut inner).as_bool()
+        {
+            return client;
         }
-        let x = (client.x.as_f32() * scale) as i32 - (inner.x - outer.left);
-        let y = (client.y.as_f32() * scale) as i32 - (inner.y - outer.top);
-        let _ = SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        // The frame around the client area, all of it and to its top left.
+        let frame_w = (outer.right - outer.left) - (client_rect.right - client_rect.left);
+        let frame_h = (outer.bottom - outer.top) - (client_rect.bottom - client_rect.top);
+        let dx = (frame_w / 2 - (inner.x - outer.left)) as f32 / scale;
+        let dy = (frame_h / 2 - (inner.y - outer.top)) as f32 / scale;
+        gpui::point(client.x + gpui::px(dx), client.y + gpui::px(dy))
     }
 }
