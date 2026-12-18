@@ -17,7 +17,7 @@ spotty-index.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
-gpui-kit-assets = "=0.13.0"
+gpui-kit-assets = "=1.0.0"
 rayon.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 

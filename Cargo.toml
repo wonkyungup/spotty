@@ -11,13 +11,13 @@ license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 spotty-index = { path = "crates/spotty-index" }
-# GPUI from the gpui-pre weekly snapshots of Zed. All gpui-pre-* crates and
-# gpui-component must move together: gpui-component pins gpui-pre exactly.
-gpui = { package = "gpui-pre", version = "=0.3.16" }
+# GPUI 0.3, the first stable release on crates.io. gpui, gpui_platform and
+# gpui-component must move together: gpui-component pins gpui exactly.
+gpui = "=0.3.0"
 # font-kit: the macOS text system. Without it gpui draws no text on macOS
 # (it only affects gpui's macOS crates; Windows has its own).
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["font-kit"] }
-gpui-component = "=0.13.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+gpui-component = "=1.0.0"
 rayon = "1"
 
 [profile.release]
