@@ -213,19 +213,7 @@ fn ns_window(window: &gpui::Window) -> Option<Retained<objc2_app_kit::NSWindow>>
     view.window()
 }
 
-pub fn left_button_down() -> bool {
-    NSEvent::pressedMouseButtons() & 1 != 0
-}
-
 impl Carried {
-    /// The window as it is now under the pointer.
-    pub fn here(window: &gpui::Window) -> Option<Carried> {
-        let w = ns_window(window)?;
-        let frame = w.frame();
-        let mouse = NSEvent::mouseLocation();
-        Some(Carried { dx: mouse.x - frame.origin.x, dy: frame.origin.y + frame.size.height - mouse.y, window: w })
-    }
-
     /// The window placed so the pointer is at `at` in its content (top-left
     /// origin, logical pixels).
     pub fn at(window: &gpui::Window, at: gpui::Point<gpui::Pixels>) -> Option<Carried> {
@@ -245,4 +233,16 @@ impl Carried {
         let top_left = objc2_foundation::NSPoint::new(mouse.x - self.dx, mouse.y + self.dy);
         self.window.setFrameTopLeftPoint(top_left);
     }
+}
+
+/// Where the pointer is in `window`'s content (top-left origin, logical
+/// pixels), even when it is outside it.
+pub fn pointer_in(window: &gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
+    let w = ns_window(window)?;
+    let content = w.contentRectForFrameRect(w.frame());
+    let mouse = NSEvent::mouseLocation();
+    Some(gpui::point(
+        gpui::px((mouse.x - content.origin.x) as f32),
+        gpui::px((content.origin.y + content.size.height - mouse.y) as f32),
+    ))
 }

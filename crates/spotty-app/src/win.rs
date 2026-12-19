@@ -472,7 +472,7 @@ pub fn reveal(paths: &[std::path::PathBuf]) {
 
 // ---- Moving windows with the pointer (tab tear-off) --------------------------
 
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos};
 
 /// The native handle of a gpui window.
@@ -494,12 +494,6 @@ pub fn restore(window: &gpui::Window) {
             }
         }
     }
-}
-
-/// Whether the left mouse button is held now.
-pub fn left_button_down() -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 }
 }
 
 /// A window kept under the pointer, moved there every frame while the
@@ -579,4 +573,29 @@ pub fn open_origin(like: &gpui::Window, client: gpui::Point<gpui::Pixels>) -> gp
         let dy = (frame_h / 2 - (inner.y - outer.top)) as f32 / scale;
         gpui::point(client.x + gpui::px(dx), client.y + gpui::px(dy))
     }
+}
+
+/// Where the pointer is in `window`'s client area (logical pixels), even
+/// when it is outside it.
+pub fn pointer_in(window: &gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let hwnd = hwnd(window)?;
+    let mut pt = POINT::default();
+    unsafe {
+        GetCursorPos(&mut pt).ok()?;
+        if !ScreenToClient(hwnd, &mut pt).as_bool() {
+            return None;
+        }
+    }
+    let scale = window.scale_factor();
+    Some(gpui::point(gpui::px(pt.x as f32 / scale), gpui::px(pt.y as f32 / scale)))
+}
+
+/// Where the pointer is on screen, in `window`'s logical pixels.
+pub fn cursor(window: &gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt).ok()? };
+    let scale = window.scale_factor();
+    Some(gpui::point(gpui::px(pt.x as f32 / scale), gpui::px(pt.y as f32 / scale)))
 }

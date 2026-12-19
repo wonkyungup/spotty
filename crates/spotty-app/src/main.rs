@@ -32,8 +32,10 @@ mod tray;
 #[cfg(windows)]
 mod win;
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -92,6 +94,44 @@ struct TabDrag {
     outside: bool,
 }
 
+#[cfg(target_os = "macos")]
+use mac::Carried;
+#[cfg(windows)]
+use win::Carried;
+
+/// The held tab off the strip is drawn in a small window of its own, so it
+/// shows beyond this window too. It opens a moment after it is asked for.
+#[derive(Default)]
+struct GhostSlot {
+    handle: Option<AnyWindowHandle>,
+    #[cfg(any(windows, target_os = "macos"))]
+    carried: Option<Carried>,
+    /// Put away before it opened: it closes as soon as it does.
+    gone: bool,
+}
+
+/// What the ghost window shows: the tab, as it looks held.
+struct TabGhost {
+    title: SharedString,
+}
+
+impl Render for TabGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::of(cx);
+        h_flex()
+            .size_full()
+            .pl_3()
+            .pr_1()
+            .gap_2()
+            .rounded(px(7.))
+            .border_1()
+            .border_color(p.tab_active_border)
+            .bg(p.tab_active)
+            .child(Icon::new(IconName::Search).size(px(14.)).text_color(p.tab_muted))
+            .child(div().flex_1().text_sm().truncate().text_color(p.tab_text).child(self.title.clone()))
+    }
+}
+
 /// Pointer travel before a press on a tab becomes a drag.
 const DRAG_THRESHOLD: f32 = 6.;
 /// How far below the tab strip the pointer may stray, the tab following it,
@@ -131,13 +171,13 @@ struct Spotty {
     /// user has been still for a moment, so rows never shift mid-scroll.
     last_interaction: Instant,
     drag: Option<TabDrag>,
+    /// The held tab drawn under the pointer while it is off the strip.
+    ghost: Option<Rc<RefCell<GhostSlot>>>,
     /// Tabs gliding into their slots after a reorder or a drop.
     settling: Vec<Settle>,
     /// Where the tab strip and each tab were last drawn (window coordinates).
     strip_bounds: Bounds<Pixels>,
     tab_bounds: Vec<Bounds<Pixels>>,
-    /// Carries this window along with the pointer (macOS, tab tear-off).
-    _carry: Option<Task<()>>,
     _poll_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -215,10 +255,10 @@ impl Spotty {
             show_details: false,
             last_interaction: Instant::now(),
             drag: None,
+            ghost: None,
             settling: Vec::new(),
             strip_bounds: Bounds::default(),
             tab_bounds: Vec::new(),
-            _carry: None,
             _poll_task: poll_task,
             _subscriptions: Vec::new(),
         };
@@ -265,8 +305,8 @@ impl Spotty {
         seed
     }
 
-    // ---- Dragging tabs: reorder along the strip; pulled off it, the tab
-    // becomes a window of its own that follows the pointer until released.
+    // ---- Dragging tabs: reorder along the strip; let go off it, the tab
+    // becomes a window of its own there (or joins another window's tabs).
 
     fn drag_move(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let in_strip = self.strip_contains(pos);
@@ -280,9 +320,26 @@ impl Spotty {
             }
             drag.active = true;
         }
+        // Off the strip a ghost of the tab follows the pointer, beyond the
+        // window too; it becomes a window only when let go there (`drag_end`).
+        let crossed = drag.outside != !in_strip;
+        drag.outside = !in_strip;
+        if crossed {
+            cx.notify();
+            if in_strip {
+                self.hide_ghost(cx);
+            } else {
+                self.show_ghost(pos, window, cx);
+            }
+        }
+        let Some(drag) = &mut self.drag else { return };
         if !in_strip {
-            let (ix, grab) = (drag.ix, drag.grab);
-            self.tear_off(ix, grab, pos, window, cx);
+            #[cfg(any(windows, target_os = "macos"))]
+            if let Some(ghost) = &self.ghost
+                && let Some(carried) = &ghost.borrow().carried
+            {
+                carried.step();
+            }
             return;
         }
         // Reorder in place: the tab slides with the pointer and takes the
@@ -334,50 +391,162 @@ impl Spotty {
         cx.notify();
     }
 
-    /// How far the held tab is drawn from its slot: under the pointer, kept
-    /// along the strip, and lifted with it up to the top of the window or
-    /// down to where it tears off.
+    /// How far the held tab is drawn from its slot: under the pointer. Off the
+    /// strip it goes wherever the pointer goes (nothing opens until it is let
+    /// go); on it, it stays along the strip.
     fn held_offset(&self, d: &TabDrag) -> Option<Point<Pixels>> {
         let b = self.tab_bounds.get(d.ix)?;
+        if d.outside {
+            return Some(point(d.x - d.grab - b.left(), d.y - d.start.y));
+        }
         let lo = self.strip_bounds.left() + px(4.);
         let hi = (self.strip_bounds.right() - b.size.width - px(40.)).max(lo);
         let y = (d.y - d.start.y).clamp(-b.top(), px(STRIP_SLACK));
         Some(point((d.x - d.grab).clamp(lo, hi) - b.left(), y))
     }
 
-    fn drag_end(&mut self, cx: &mut Context<Self>) {
+    fn drag_end(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else { return };
+        self.hide_ghost(cx);
         cx.notify();
-        if drag.active {
-            // Let go: the tab glides from under the pointer into its slot.
-            if let (Some(from), Some(tab)) = (self.held_offset(&drag), self.tabs.get(drag.ix)) {
-                let id = tab.entity_id();
-                self.settling.retain(|s| s.tab != id);
-                self.settling.push(Settle { tab: id, from, start: Instant::now(), raised: true });
-            }
-            // The press was a drag, not a click on the tab.
-            cx.stop_propagation();
+        if !drag.active {
+            return;
+        }
+        // The press was a drag, not a click on the tab.
+        cx.stop_propagation();
+        // Let go outside the window: it becomes a window there (or joins
+        // another window's tabs). Inside, it goes back to its slot.
+        let size = window.viewport_size();
+        let in_window = pos.x >= px(0.) && pos.y >= px(0.) && pos.x < size.width && pos.y < size.height;
+        if drag.outside && !in_window {
+            self.release_outside(drag.ix, drag.grab, pos, window, cx);
+            return;
+        }
+        // Let go: the tab glides from under the pointer into its slot.
+        if let (Some(from), Some(tab)) = (self.held_offset(&drag), self.tabs.get(drag.ix)) {
+            let id = tab.entity_id();
+            self.settling.retain(|s| s.tab != id);
+            self.settling.push(Settle { tab: id, from, start: Instant::now(), raised: true });
         }
     }
 
-    /// The tab leaves the strip: it becomes a window under the pointer that
-    /// keeps following it. A window's only tab takes the window along.
-    fn tear_off(&mut self, ix: usize, grab: Pixels, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.drag = None;
-        cx.notify();
-        // Where along the tab it was picked up: the new window's tab sits
-        // there under the pointer, however far it slid along the strip.
-        if self.tabs.len() == 1 {
-            // Held by its middle height, wherever the pointer was when it
-            // left the strip.
-            let at = point(grab, px(14.)) + self.tab_bounds.get(ix).map_or(point(px(6.), px(5.)), |b| b.origin);
-            self.follow_pointer(Some(at), window, cx);
+    /// Opens the ghost of the held tab under the pointer, held where the tab
+    /// was picked up.
+    fn show_ghost(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ghost.is_some() {
             return;
         }
-        // The first tab is drawn at (6, 5) in a window. Held by its middle
-        // height, like the macOS window below: the pointer has left the strip
-        // by now, and keeping that distance would leave the tab trailing well
-        // above it.
+        let Some(drag) = &self.drag else { return };
+        let (Some(b), Some(tab)) = (self.tab_bounds.get(drag.ix), self.tabs.get(drag.ix)) else { return };
+        let title = tab.read(cx).title();
+        let held = point(drag.grab, (drag.start.y - b.top()).clamp(px(0.), b.size.height));
+        let size = b.size;
+        // On screen: where the pointer is, less where it holds the tab.
+        #[cfg(windows)]
+        let origin = win::cursor(window).unwrap_or(window.bounds().origin + pos) - held;
+        #[cfg(not(windows))]
+        let origin = window.bounds().origin + pos - held;
+        let slot = Rc::new(RefCell::new(GhostSlot::default()));
+        self.ghost = Some(slot.clone());
+        let opened = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size))),
+                titlebar: None,
+                focus: false,
+                show: true,
+                kind: WindowKind::PopUp,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|_| TabGhost { title }),
+        );
+        cx.spawn(async move |this, cx| {
+            let Ok(handle) = opened.await else { return };
+            let handle: AnyWindowHandle = handle.into();
+            handle
+                .update(cx, |_, w, _| {
+                    let mut s = slot.borrow_mut();
+                    if s.gone {
+                        w.remove_window();
+                        return;
+                    }
+                    #[cfg(any(windows, target_os = "macos"))]
+                    {
+                        s.carried = Carried::at(w, held);
+                    }
+                    #[cfg(not(any(windows, target_os = "macos")))]
+                    let _ = held;
+                    s.handle = Some(handle);
+                })
+                .ok();
+            // The tab in the strip hides now that the ghost shows it.
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn ghost_shown(&self) -> bool {
+        self.ghost.as_ref().is_some_and(|g| g.borrow().handle.is_some())
+    }
+
+    fn hide_ghost(&mut self, cx: &mut App) {
+        let Some(slot) = self.ghost.take() else { return };
+        let handle = {
+            let mut s = slot.borrow_mut();
+            s.gone = true;
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                s.carried = None;
+            }
+            s.handle.take()
+        };
+        if let Some(handle) = handle {
+            handle.update(cx, |_, w, _| w.remove_window()).ok();
+        }
+    }
+
+    /// A tab let go off the strip: over another window's tabs it joins them
+    /// there; anywhere else it becomes a window under the pointer. A window's
+    /// only tab takes the window along.
+    fn release_outside(
+        &mut self,
+        ix: usize,
+        grab: Pixels,
+        pos: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some((handle, view, at)) = drop_target(window.window_handle(), cx) {
+            let seed = if self.tabs.len() == 1 {
+                let seed = self.tabs[0].read(cx).seed(cx);
+                window.remove_window();
+                seed
+            } else {
+                self.take_tab(ix, window, cx)
+            };
+            handle
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |v, cx| v.insert_tab(seed, at, w, cx));
+                    w.activate_window();
+                })
+                .ok();
+            return;
+        }
+        // Where along the tab it was picked up: the window's tab sits there
+        // under the pointer, held by its middle height.
+        if self.tabs.len() == 1 {
+            let at = point(grab, px(14.)) + self.tab_bounds.get(ix).map_or(point(px(6.), px(5.)), |b| b.origin);
+            place_under_pointer(at, window);
+            return;
+        }
+        // The first tab is drawn at (6, 5) in a window.
         #[cfg(windows)]
         let client = window.bounds().origin + pos - point(grab, px(14.)) - point(px(6.), px(5.));
         #[cfg(not(windows))]
@@ -402,51 +571,10 @@ impl Spotty {
             let Ok(handle) = opened.await else { return };
             let handle: AnyWindowHandle = handle.into();
             handle
-                .update(cx, |_, window, cx| {
-                    let view =
-                        cx.global::<Windows>().0.iter().find(|(h, _)| *h == handle).and_then(|(_, v)| v.upgrade());
-                    // The first tab is drawn at (6, 5); held by its middle
-                    // height, wherever the pointer was when it left the strip.
-                    let at = point(grab, px(14.)) + point(px(6.), px(5.));
-                    if let Some(view) = view {
-                        view.update(cx, |v, cx| v.follow_pointer(Some(at), window, cx));
-                    }
-                })
+                .update(cx, |_, window, _| place_under_pointer(point(grab, px(14.)) + point(px(6.), px(5.)), window))
                 .ok();
         })
         .detach();
-    }
-
-    /// The window follows the pointer until the button is released, moved
-    /// under it every frame. `at`: where in the window the pointer holds it,
-    /// if it is new and still to be placed under it.
-    fn follow_pointer(&mut self, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(windows)]
-        let (carried, held): (_, fn() -> bool) =
-            (win::Carried::at(window, at.unwrap_or_else(|| point(px(20.), px(19.)))), win::left_button_down);
-        #[cfg(target_os = "macos")]
-        let (carried, held): (_, fn() -> bool) = (
-            match at {
-                Some(at) => mac::Carried::at(window, at),
-                None => mac::Carried::here(window),
-            },
-            mac::left_button_down,
-        );
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            let Some(carried) = carried else { return };
-            self._carry = Some(cx.spawn_in(window, async move |_, cx| {
-                while held() {
-                    carried.step();
-                    cx.background_executor().timer(Duration::from_millis(4)).await;
-                }
-                carried.step();
-                // Let go: the window it became is the one to type in.
-                cx.update(|window, _| window.activate_window()).ok();
-            }));
-        }
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let _ = (at, window, cx);
     }
 
     fn strip_contains(&self, pos: Point<Pixels>) -> bool {
@@ -720,6 +848,7 @@ impl Spotty {
         let me = cx.entity().downgrade();
         let tab_count = self.tabs.len();
         let dragging = self.drag.as_ref().filter(|d| d.active).map(|d| (d.ix, d.outside));
+        let ghost_shown = self.ghost_shown();
         // The held tab is drawn where the pointer has it, within the strip.
         let slide = self.drag.as_ref().filter(|d| d.active).and_then(|d| Some((d.ix, self.held_offset(d)?)));
         // Tabs still gliding into their slots; the next frame moves them on.
@@ -744,7 +873,7 @@ impl Spotty {
                 .relative()
                 .when_some(offset, |d, o| d.left(o.x).top(o.y))
                 .when(raised, |d| d.shadow_md().bg(p.tab_active))
-                .when(torn, |d| d.opacity(0.45))
+                .when(torn, |d| d.opacity(if ghost_shown { 0. } else { 0.85 }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, e: &MouseDownEvent, _, _| {
@@ -1313,9 +1442,9 @@ impl Render for Spotty {
                         v.update(cx, |this, cx| this.drag_move(e.position, window, cx)).ok();
                     }
                 });
-                window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
-                        view.update(cx, |this, cx| this.drag_end(cx)).ok();
+                        view.update(cx, |this, cx| this.drag_end(e.position, window, cx)).ok();
                     }
                 });
             },
@@ -1807,6 +1936,41 @@ fn restored_bounds(w: Placement, cx: &App) -> Option<WindowBounds> {
     let bounds = Bounds::new(point(px(w.x), px(w.y)), size(px(w.width.max(480.)), px(w.height.max(320.))));
     let visible = cx.displays().iter().any(|d| d.bounds().intersects(&bounds));
     visible.then_some(if w.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) })
+}
+
+/// Another Spotty window whose tab strip the pointer is over, and where among
+/// its tabs: before the first whose middle is past the pointer.
+#[cfg(any(windows, target_os = "macos"))]
+fn drop_target(me: AnyWindowHandle, cx: &mut App) -> Option<(AnyWindowHandle, Entity<Spotty>, usize)> {
+    #[cfg(target_os = "macos")]
+    use mac::pointer_in;
+    #[cfg(windows)]
+    use win::pointer_in;
+    let others: Vec<(AnyWindowHandle, WeakEntity<Spotty>)> =
+        cx.global::<Windows>().0.iter().filter(|(h, _)| *h != me).cloned().collect();
+    others.into_iter().find_map(|(handle, view)| {
+        let view = view.upgrade()?;
+        let at = handle
+            .update(cx, |_, w, cx| {
+                let pos = pointer_in(w)?;
+                let v = view.read(cx);
+                v.strip_contains(pos).then(|| v.tab_bounds.iter().filter(|b| b.center().x < pos.x).count())
+            })
+            .ok()
+            .flatten()?;
+        Some((handle, view, at))
+    })
+}
+
+/// Moves the window so the pointer is at `at` in it, and brings it to the front.
+fn place_under_pointer(at: Point<Pixels>, window: &mut Window) {
+    #[cfg(windows)]
+    let _ = win::Carried::at(window, at);
+    #[cfg(target_os = "macos")]
+    let _ = mac::Carried::at(window, at);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = at;
+    window.activate_window();
 }
 
 /// Opens a Spotty window with the given tabs (or one empty tab), at `bounds`
