@@ -92,7 +92,7 @@ For example `invoice ext:pdf path:downloads`, or `ext:mp4 size:>1gb dm:<2025` fo
 
 ### Tabs and windows
 - Each tab keeps its own search and sort order.
-- **Drag a tab off the tab bar** and it becomes a new window that follows the pointer.
+- **Drag a tab off the tab bar** and a small copy of it follows the pointer. Let go anywhere off the tab bar, inside the window or out, it becomes a new window there; over another Spotty window's tab bar, it joins those tabs. Let go on its own tab bar, it stays.
 - Drag tabs within the tab bar to reorder them.
 
 ### Theme

@@ -414,13 +414,21 @@ impl Spotty {
         }
         // The press was a drag, not a click on the tab.
         cx.stop_propagation();
-        // Let go outside the window: it becomes a window there (or joins
-        // another window's tabs). Inside, it goes back to its slot.
-        let size = window.viewport_size();
-        let in_window = pos.x >= px(0.) && pos.y >= px(0.) && pos.x < size.width && pos.y < size.height;
-        if drag.outside && !in_window {
-            self.release_outside(drag.ix, drag.grab, pos, window, cx);
-            return;
+        // Let go over another window's tabs, it joins them; anywhere else off
+        // the strip, it becomes a window there. A window's only tab already is
+        // one: let go inside it, it goes back to its slot.
+        if drag.outside {
+            #[cfg(any(windows, target_os = "macos"))]
+            if let Some(target) = drop_target(window, cx) {
+                self.join_window(drag.ix, target, window, cx);
+                return;
+            }
+            let size = window.viewport_size();
+            let in_window = pos.x >= px(0.) && pos.y >= px(0.) && pos.x < size.width && pos.y < size.height;
+            if !in_window || self.tabs.len() > 1 {
+                self.release_outside(drag.ix, drag.grab, pos, window, cx);
+                return;
+            }
         }
         // Let go: the tab glides from under the pointer into its slot.
         if let (Some(from), Some(tab)) = (self.held_offset(&drag), self.tabs.get(drag.ix)) {
@@ -443,9 +451,12 @@ impl Spotty {
         let size = b.size;
         // On screen: where the pointer is, less where it holds the tab.
         #[cfg(windows)]
-        let origin = win::cursor(window).unwrap_or(window.bounds().origin + pos) - held;
-        #[cfg(not(windows))]
-        let origin = window.bounds().origin + pos - held;
+        let pointer = win::cursor(window);
+        #[cfg(target_os = "macos")]
+        let pointer = mac::cursor();
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let pointer = None;
+        let origin = pointer.unwrap_or(window.bounds().origin + pos) - held;
         let slot = Rc::new(RefCell::new(GhostSlot::default()));
         self.ghost = Some(slot.clone());
         let opened = cx.open_window(
@@ -508,9 +519,31 @@ impl Spotty {
         }
     }
 
-    /// A tab let go off the strip: over another window's tabs it joins them
-    /// there; anywhere else it becomes a window under the pointer. A window's
-    /// only tab takes the window along.
+    /// A tab let go over another window's tabs joins them there. A window's
+    /// only tab leaves nothing behind: that window closes.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn join_window(&mut self, ix: usize, target: DropTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        let (handle, view, at) = target;
+        let seed = if self.tabs.len() == 1 {
+            let seed = self.tabs[0].read(cx).seed(cx);
+            window.remove_window();
+            seed
+        } else {
+            self.take_tab(ix, window, cx)
+        };
+        handle
+            .update(cx, |_, w, cx| {
+                view.update(cx, |v, cx| v.insert_tab(seed, at, w, cx));
+                w.activate_window();
+            })
+            .ok();
+    }
+
+    /// A tab let go off the strip becomes a window under the pointer. A
+    /// window's only tab takes the window along.
     fn release_outside(
         &mut self,
         ix: usize,
@@ -520,23 +553,6 @@ impl Spotty {
         cx: &mut Context<Self>,
     ) {
         if ix >= self.tabs.len() {
-            return;
-        }
-        #[cfg(any(windows, target_os = "macos"))]
-        if let Some((handle, view, at)) = drop_target(window.window_handle(), cx) {
-            let seed = if self.tabs.len() == 1 {
-                let seed = self.tabs[0].read(cx).seed(cx);
-                window.remove_window();
-                seed
-            } else {
-                self.take_tab(ix, window, cx)
-            };
-            handle
-                .update(cx, |_, w, cx| {
-                    view.update(cx, |v, cx| v.insert_tab(seed, at, w, cx));
-                    w.activate_window();
-                })
-                .ok();
             return;
         }
         // Where along the tab it was picked up: the window's tab sits there
@@ -551,11 +567,22 @@ impl Spotty {
         let client = window.bounds().origin + pos - point(grab, px(14.)) - point(px(6.), px(5.));
         #[cfg(not(windows))]
         let _ = pos;
-        let size = window.bounds().size;
+        // As big as this window, or as it is when not filling the screen.
+        let size = match window.window_bounds() {
+            WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => opening_size(b),
+            // macOS does not say what size a zoomed window had before.
+            WindowBounds::Windowed(_) if fills_screen(window, cx) => {
+                let screen = window.display(cx).map_or(DEFAULT_SIZE, |d| d.visible_bounds().size);
+                DEFAULT_SIZE.min(&screen.map(|side| side * 0.8))
+            }
+            WindowBounds::Windowed(b) => opening_size(b),
+        };
         // Opened right under the pointer, so it never shows elsewhere first.
         #[cfg(windows)]
         let origin = Some(win::open_origin(window, client));
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        let origin = mac::cursor().map(|p| mac::open_origin(p - point(grab, px(14.)) - point(px(6.), px(5.))));
+        #[cfg(not(any(windows, target_os = "macos")))]
         let origin: Option<Point<Pixels>> = None;
         let seed = self.take_tab(ix, window, cx);
         let shared = self.shared.clone();
@@ -699,6 +726,7 @@ impl Spotty {
             WindowBounds::Windowed(b) => (b, false),
             WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
         };
+        let size = opening_size(bounds);
         let tabs: Vec<SavedTab> = self
             .tabs
             .iter()
@@ -712,8 +740,8 @@ impl Spotty {
             s.window = Some(Placement {
                 x: bounds.origin.x.as_f32(),
                 y: bounds.origin.y.as_f32(),
-                width: bounds.size.width.as_f32(),
-                height: bounds.size.height.as_f32(),
+                width: size.width.as_f32(),
+                height: size.height.as_f32(),
                 maximized,
             });
             s.tabs = tabs;
@@ -1938,28 +1966,71 @@ fn restored_bounds(w: Placement, cx: &App) -> Option<WindowBounds> {
     visible.then_some(if w.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) })
 }
 
-/// Another Spotty window whose tab strip the pointer is over, and where among
-/// its tabs: before the first whose middle is past the pointer.
-#[cfg(any(windows, target_os = "macos"))]
-fn drop_target(me: AnyWindowHandle, cx: &mut App) -> Option<(AnyWindowHandle, Entity<Spotty>, usize)> {
+/// How large a window opens when nothing says otherwise.
+const DEFAULT_SIZE: Size<Pixels> = size(px(1280.), px(770.));
+
+/// The size to open a window with for it to have these bounds. macOS counts
+/// the title bar in a window's bounds but not in the size it opens with: as
+/// they are, each window would be taller than the last by it.
+fn opening_size(bounds: Bounds<Pixels>) -> Size<Pixels> {
     #[cfg(target_os = "macos")]
-    use mac::pointer_in;
+    return size(bounds.size.width, bounds.size.height - mac::title_bar());
+    #[cfg(not(target_os = "macos"))]
+    bounds.size
+}
+
+/// Whether the window leaves (almost) nothing of its screen uncovered:
+/// maximized, full screen, or as large as either. macOS's Fill leaves a small
+/// margin and does not count as maximized.
+fn fills_screen(window: &Window, cx: &App) -> bool {
+    const MARGIN: Pixels = px(24.);
+    if window.is_maximized() || window.is_fullscreen() {
+        return true;
+    }
+    let Some(display) = window.display(cx) else { return false };
+    let (screen, own) = (display.visible_bounds().size, window.bounds().size);
+    own.width >= screen.width - MARGIN && own.height >= screen.height - MARGIN
+}
+
+/// A window, its view, and where among its tabs.
+#[cfg(any(windows, target_os = "macos"))]
+type DropTarget = (AnyWindowHandle, Entity<Spotty>, usize);
+
+/// Another Spotty window whose tab strip the pointer is over, and where among
+/// its tabs: before the first whose middle is past the pointer. Only the
+/// frontmost Spotty window under the pointer counts, so a tab never lands in
+/// one hidden behind `me`.
+#[cfg(any(windows, target_os = "macos"))]
+fn drop_target(me: &Window, cx: &mut App) -> Option<DropTarget> {
+    #[cfg(target_os = "macos")]
+    use mac::{depth, pointer_in};
     #[cfg(windows)]
-    use win::pointer_in;
+    use win::{depth, pointer_in};
+    // Where the pointer is in a window that is under it, and how far back
+    // that window is.
+    let under = |w: &Window| {
+        let pos = pointer_in(w)?;
+        let inside = Bounds::new(Point::default(), w.viewport_size()).contains(&pos);
+        if inside { Some((depth(w)?, pos)) } else { None }
+    };
+    let mine = under(me).map(|(depth, _)| depth);
+    let my_handle = me.window_handle();
     let others: Vec<(AnyWindowHandle, WeakEntity<Spotty>)> =
-        cx.global::<Windows>().0.iter().filter(|(h, _)| *h != me).cloned().collect();
-    others.into_iter().find_map(|(handle, view)| {
-        let view = view.upgrade()?;
-        let at = handle
-            .update(cx, |_, w, cx| {
-                let pos = pointer_in(w)?;
-                let v = view.read(cx);
-                v.strip_contains(pos).then(|| v.tab_bounds.iter().filter(|b| b.center().x < pos.x).count())
-            })
-            .ok()
-            .flatten()?;
-        Some((handle, view, at))
-    })
+        cx.global::<Windows>().0.iter().filter(|(h, _)| *h != my_handle).cloned().collect();
+    let (depth, pos, handle, view) = others
+        .into_iter()
+        .filter_map(|(handle, view)| {
+            let view = view.upgrade()?;
+            let (depth, pos) = handle.update(cx, |_, w, _| under(w)).ok().flatten()?;
+            Some((depth, pos, handle, view))
+        })
+        .min_by_key(|(depth, ..)| *depth)?;
+    if mine.is_some_and(|mine| mine < depth) {
+        return None;
+    }
+    let v = view.read(cx);
+    let at = v.strip_contains(pos).then(|| v.tab_bounds.iter().filter(|b| b.center().x < pos.x).count())?;
+    Some((handle, view, at))
 }
 
 /// Moves the window so the pointer is at `at` in it, and brings it to the front.
@@ -1981,8 +2052,7 @@ fn open_spotty_window(
     bounds: Option<WindowBounds>,
     cx: &mut App,
 ) -> Task<gpui::Result<WindowHandle<Root>>> {
-    let bounds =
-        bounds.unwrap_or_else(|| WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(770.)), cx)));
+    let bounds = bounds.unwrap_or_else(|| WindowBounds::Windowed(Bounds::centered(None, DEFAULT_SIZE, cx)));
     cx.open_window(
         WindowOptions {
             window_bounds: Some(bounds),

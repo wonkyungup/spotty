@@ -599,3 +599,23 @@ pub fn cursor(window: &gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
     let scale = window.scale_factor();
     Some(gpui::point(gpui::px(pt.x as f32 / scale), gpui::px(pt.y as f32 / scale)))
 }
+
+/// How many windows are in front of `window`; none if it is not on screen.
+pub fn depth(window: &gpui::Window) -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDPREV, GetWindow, IsIconic, IsWindowVisible};
+    let mut h = hwnd(window)?;
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            return None;
+        }
+        let mut depth = 0;
+        // Bounded: the order may change while it is walked.
+        while depth < 10_000
+            && let Ok(above) = GetWindow(h, GW_HWNDPREV)
+        {
+            h = above;
+            depth += 1;
+        }
+        Some(depth)
+    }
+}

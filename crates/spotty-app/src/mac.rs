@@ -10,9 +10,10 @@ use objc2::rc::Retained;
 use objc2::runtime::NSObject;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSImage, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSWorkspace,
+    NSApplication, NSEvent, NSImage, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSScreen, NSWindow,
+    NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSData, NSFileManager, NSObjectProtocol, NSSize, NSString, NSURL};
+use objc2_foundation::{NSArray, NSData, NSFileManager, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL};
 
 use crate::i18n::t;
 
@@ -215,7 +216,7 @@ fn ns_window(window: &gpui::Window) -> Option<Retained<objc2_app_kit::NSWindow>>
 
 impl Carried {
     /// The window placed so the pointer is at `at` in its content (top-left
-    /// origin, logical pixels).
+    /// origin, logical pixels). It does not take the keyboard.
     pub fn at(window: &gpui::Window, at: gpui::Point<gpui::Pixels>) -> Option<Carried> {
         let w = ns_window(window)?;
         let frame = w.frame();
@@ -223,7 +224,6 @@ impl Carried {
         let titlebar = frame.size.height - content.size.height;
         let carried = Carried { dx: at.x.as_f32() as f64, dy: titlebar + at.y.as_f32() as f64, window: w };
         carried.step();
-        carried.window.makeKeyAndOrderFront(None);
         Some(carried)
     }
 
@@ -245,4 +245,32 @@ pub fn pointer_in(window: &gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
         gpui::px((mouse.x - content.origin.x) as f32),
         gpui::px((content.origin.y + content.size.height - mouse.y) as f32),
     ))
+}
+
+/// Where the pointer is on screen as gpui places new windows: from the top
+/// left of the primary display.
+pub fn cursor() -> Option<gpui::Point<gpui::Pixels>> {
+    let primary = NSScreen::screens(MainThreadMarker::new()?).firstObject()?.frame();
+    let mouse = NSEvent::mouseLocation();
+    Some(gpui::point(gpui::px(mouse.x as f32), gpui::px((primary.size.height - mouse.y) as f32)))
+}
+
+/// How tall a Spotty window's title bar is.
+pub fn title_bar() -> gpui::Pixels {
+    let Some(mtm) = MainThreadMarker::new() else { return gpui::px(0.) };
+    let content = NSRect::new(NSPoint::new(0., 0.), NSSize::new(100., 100.));
+    let frame = NSWindow::frameRectForContentRect_styleMask(content, NSWindowStyleMask::Titled, mtm);
+    gpui::px((frame.size.height - content.size.height) as f32)
+}
+
+/// Where to open a window for its content to start at `client`: higher, by
+/// its title bar.
+pub fn open_origin(client: gpui::Point<gpui::Pixels>) -> gpui::Point<gpui::Pixels> {
+    gpui::point(client.x, client.y - title_bar())
+}
+
+/// How many windows are in front of `window`; none if it is not on screen.
+pub fn depth(window: &gpui::Window) -> Option<isize> {
+    let w = ns_window(window)?;
+    (w.isVisible() && !w.isMiniaturized()).then(|| w.orderedIndex())
 }
