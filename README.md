@@ -23,7 +23,13 @@
 **Find any file on your drives by name, as fast as you can type.**
 Spotty indexes the 1.6 million files on a typical C: drive in about 6 seconds (a Mac's whole disk in about 10), then filters them on every keystroke.
 
+<p align="center"><b>Windows</b></p>
+
 <p align="center"><img src="docs/demo.gif" width="960" alt="Typing a name narrows 1.6 million files at once; type / for filters by extension, size and more"></p>
+
+<p align="center"><b>macOS</b></p>
+
+<p align="center"><img src="docs/demo-macos.gif" width="960" alt="The same on a Mac: typing a name narrows the list at once; type / for filters by extension, size and more"></p>
 
 - Platforms: **Windows 10/11** (NTFS drives) and **macOS** (APFS). The search, filters, results and settings are the same on both; only how the disk is read and the system integration differ. **On a Mac, start with the [macOS guide](docs/macos.md)**: opening an unsigned app the first time and granting Full Disk Access.
 - License: [GPL-3.0-or-later](LICENSE)
