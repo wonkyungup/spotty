@@ -132,6 +132,41 @@ impl Render for TabGhost {
     }
 }
 
+/// How wide a tab is drawn while there is room.
+const TAB_WIDTH: f32 = 180.;
+/// The active tab stays wide enough for its close button.
+const TAB_ACTIVE_MIN: f32 = 60.;
+
+/// How wide each of `count` tabs is in a window this wide: as in Chrome they
+/// narrow together so that all of them, and the + after them, always fit. In
+/// whole screen pixels (`scale` of them to one of ours), the ones left over
+/// going to the first tabs: the + stays put while it is clicked again and again.
+fn tab_widths(window: f32, scale: f32, count: usize, active: usize) -> Vec<f32> {
+    // The strip's padding, the + button, and the gap around each tab.
+    let gap = 2. * (2. * scale).ceil();
+    let room = ((window - 8. - 36.) * scale - gap * count as f32).max(0.).floor();
+    let full = (TAB_WIDTH * scale).floor();
+    let least = (TAB_ACTIVE_MIN * scale).floor().min(room);
+    if room >= full * count as f32 {
+        return vec![full / scale; count];
+    }
+    // Too narrow for its close button, the active tab is set apart.
+    let apart = count > 1 && room / (count as f32) < least;
+    let (share, sharers) = if apart { (room - least, count - 1) } else { (room, count.max(1)) };
+    let each = (share / sharers as f32).floor();
+    let mut left = share - each * sharers as f32;
+    (0..count)
+        .map(|ix| {
+            if apart && ix == active {
+                return least / scale;
+            }
+            let extra = if left >= 1. { 1. } else { 0. };
+            left -= extra;
+            (each + extra) / scale
+        })
+        .collect()
+}
+
 /// Pointer travel before a press on a tab becomes a drag.
 const DRAG_THRESHOLD: f32 = 6.;
 /// How far below the tab strip the pointer may stray, the tab following it,
@@ -173,6 +208,9 @@ struct Spotty {
     drag: Option<TabDrag>,
     /// The held tab drawn under the pointer while it is off the strip.
     ghost: Option<Rc<RefCell<GhostSlot>>>,
+    /// Ends the drag if the system takes the mouse away from it.
+    #[cfg(windows)]
+    _drag_watch: Option<Task<()>>,
     /// Tabs gliding into their slots after a reorder or a drop.
     settling: Vec<Settle>,
     /// Where the tab strip and each tab were last drawn (window coordinates).
@@ -256,6 +294,8 @@ impl Spotty {
             last_interaction: Instant::now(),
             drag: None,
             ghost: None,
+            #[cfg(windows)]
+            _drag_watch: None,
             settling: Vec::new(),
             strip_bounds: Bounds::default(),
             tab_bounds: Vec::new(),
@@ -275,6 +315,9 @@ impl Spotty {
             }
         });
         this._subscriptions.push(intercept);
+        // Closed while a tab is held: its ghost goes too, or it would stay on
+        // screen and keep Spotty running.
+        cx.on_release(|this, cx| this.hide_ghost(cx)).detach();
         if seeds.is_empty() {
             this.new_tab(window, cx);
         } else {
@@ -319,7 +362,10 @@ impl Spotty {
                 return;
             }
             drag.active = true;
+            #[cfg(windows)]
+            self.watch_drag(window, cx);
         }
+        let Some(drag) = &mut self.drag else { return };
         // Off the strip a ghost of the tab follows the pointer, beyond the
         // window too; it becomes a window only when let go there (`drag_end`).
         let crossed = drag.outside != !in_strip;
@@ -405,6 +451,37 @@ impl Spotty {
         Some(point((d.x - d.grab).clamp(lo, hi) - b.left(), y))
     }
 
+    /// A UAC prompt, a locked screen or another program can take the mouse in
+    /// the middle of a drag; the button's release then never arrives. The tab
+    /// goes back to its slot instead of staying on the pointer.
+    #[cfg(windows)]
+    fn watch_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._drag_watch = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut released = 0;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let watching = this.update_in(cx, |this, window, cx| {
+                    if this.drag.is_none() {
+                        return false;
+                    }
+                    // The release itself may still be on its way: only a
+                    // button that stays up counts.
+                    released = if win::left_button_down() { 0 } else { released + 1 };
+                    if win::has_capture(window) && released < 3 {
+                        return true;
+                    }
+                    this.drag = None;
+                    this.hide_ghost(cx);
+                    cx.notify();
+                    false
+                });
+                if !watching.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
+    }
+
     fn drag_end(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else { return };
         self.hide_ghost(cx);
@@ -417,7 +494,12 @@ impl Spotty {
         // Let go over another window's tabs, it joins them; anywhere else off
         // the strip, it becomes a window there. A window's only tab already is
         // one: let go inside it, it goes back to its slot.
-        if drag.outside {
+        // On Windows its own title bar counts as the strip below it.
+        #[cfg(windows)]
+        let on_title_bar = pos.y < px(0.) && win::under_pointer(window);
+        #[cfg(not(windows))]
+        let on_title_bar = false;
+        if drag.outside && !on_title_bar {
             #[cfg(any(windows, target_os = "macos"))]
             if let Some(target) = drop_target(window, cx) {
                 self.join_window(drag.ix, target, window, cx);
@@ -586,6 +668,10 @@ impl Spotty {
         let origin: Option<Point<Pixels>> = None;
         let seed = self.take_tab(ix, window, cx);
         let shared = self.shared.clone();
+        // It opens a moment later: where the tab was let go, even if the
+        // pointer has moved on by then.
+        #[cfg(windows)]
+        let spot = win::pointer();
         cx.spawn(async move |_, cx| {
             let opened = cx.update(|cx| {
                 // Elsewhere opened anywhere that fits; moved under the pointer below.
@@ -598,7 +684,16 @@ impl Spotty {
             let Ok(handle) = opened.await else { return };
             let handle: AnyWindowHandle = handle.into();
             handle
-                .update(cx, |_, window, _| place_under_pointer(point(grab, px(14.)) + point(px(6.), px(5.)), window))
+                .update(cx, |_, window, _| {
+                    let at = point(grab, px(14.)) + point(px(6.), px(5.));
+                    #[cfg(windows)]
+                    if let Some(spot) = spot {
+                        win::Carried::place(window, at, spot);
+                        window.activate_window();
+                        return;
+                    }
+                    place_under_pointer(at, window);
+                })
                 .ok();
         })
         .detach();
@@ -875,6 +970,7 @@ impl Spotty {
         let p = Palette::of(cx);
         let me = cx.entity().downgrade();
         let tab_count = self.tabs.len();
+        let widths = tab_widths(window.viewport_size().width.as_f32(), window.scale_factor(), tab_count, self.active);
         let dragging = self.drag.as_ref().filter(|d| d.active).map(|d| (d.ix, d.outside));
         let ghost_shown = self.ghost_shown();
         // The held tab is drawn where the pointer has it, within the strip.
@@ -890,6 +986,11 @@ impl Spotty {
         for (ix, tab) in self.tabs.iter().enumerate() {
             let active = ix == self.active;
             let title = tab.read(cx).title();
+            let width = widths[ix];
+            // Narrow tabs lose their close button first (the active one keeps
+            // it), then their title, then their icon.
+            let closable = active || width >= 90.;
+            let titled = width >= if active { 80. } else { 44. };
             let lifted = dragging.is_some_and(|(d, _)| d == ix);
             let torn = dragging.is_some_and(|(d, out)| d == ix && out);
             let glide = self.settling.iter().find(|s| s.tab == tab.entity_id());
@@ -934,49 +1035,64 @@ impl Spotty {
                         },
                         |_, _, _, _| {},
                     )
+                    // Over the border too: exactly the tab's own bounds.
                     .absolute()
-                    .size_full(),
+                    .top(px(-1.))
+                    .left(px(-1.))
+                    .right(px(-1.))
+                    .bottom(px(-1.)),
                 )
                 .h(px(32.))
-                .w(px(180.))
-                .min_w(px(60.))
-                .flex_shrink(1.)
+                .w(px(width))
+                .flex_none()
+                .overflow_hidden()
                 .mx(px(2.))
-                .pl_3()
-                .pr_1()
-                .gap_2()
+                .map(|d| {
+                    if titled {
+                        d.pl(px(if width >= 90. { 12. } else { 6. })).pr_1().gap_2()
+                    } else {
+                        d.justify_center().gap_1()
+                    }
+                })
                 .rounded(px(7.))
                 .border_1()
-                .border_color(if active { p.tab_active_border } else { transparent_black() })
+                .border_color(if active { p.tab_active_border } else { p.tab_idle_border })
                 .when(active, |d| d.bg(p.tab_active))
-                .when(!active, |d| d.hover(move |d| d.bg(p.tab_hover)))
+                .when(!active, |d| d.bg(p.tab_idle).hover(move |d| d.bg(p.tab_hover)))
                 .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
-                .child(Icon::new(IconName::Search).size(px(14.)).text_color(p.tab_muted))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_sm()
-                        .truncate()
-                        .text_color(if active { p.tab_text } else { p.tab_muted })
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .id(("close", ix))
-                        .size(px(20.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
-                        .text_xs()
-                        .text_color(p.tab_muted)
-                        .hover(move |d| d.bg(p.tab_hover).text_color(p.tab_text))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_tab(ix, window, cx);
-                        }))
-                        .child(Icon::new(IconName::Close).size(px(14.))),
-                );
+                .when(width >= 18., |d| {
+                    d.child(Icon::new(IconName::Search).size(px(14.)).flex_none().text_color(p.tab_muted))
+                })
+                .when(titled, |d| {
+                    d.child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .truncate()
+                            .text_color(if active { p.tab_text } else { p.tab_muted })
+                            .child(title),
+                    )
+                })
+                .when(closable, |d| {
+                    d.child(
+                        div()
+                            .id(("close", ix))
+                            .size(px(20.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .text_xs()
+                            .text_color(p.tab_muted)
+                            .hover(move |d| d.bg(p.tab_hover).text_color(p.tab_text))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(ix, window, cx);
+                            }))
+                            .child(Icon::new(IconName::Close).size(px(14.))),
+                    )
+                });
             // Painted last, so the held tab passes over its neighbours.
             strip = if raised && offset.is_some() {
                 strip.child(deferred(pill).with_priority(1))
@@ -989,6 +1105,7 @@ impl Spotty {
                 div()
                     .id("new-tab")
                     .size(px(30.))
+                    .flex_none()
                     .ml(px(3.))
                     .flex()
                     .items_center()
@@ -2022,6 +2139,11 @@ fn drop_target(me: &Window, cx: &mut App) -> Option<DropTarget> {
         .filter_map(|(handle, view)| {
             let view = view.upgrade()?;
             let (depth, pos) = handle.update(cx, |_, w, _| under(w)).ok().flatten()?;
+            // Nor in one hidden behind another program's window.
+            #[cfg(windows)]
+            if !handle.update(cx, |_, w, _| win::under_pointer(w)).unwrap_or(false) {
+                return None;
+            }
             Some((depth, pos, handle, view))
         })
         .min_by_key(|(depth, ..)| *depth)?;
@@ -2036,7 +2158,11 @@ fn drop_target(me: &Window, cx: &mut App) -> Option<DropTarget> {
 /// Moves the window so the pointer is at `at` in it, and brings it to the front.
 fn place_under_pointer(at: Point<Pixels>, window: &mut Window) {
     #[cfg(windows)]
-    let _ = win::Carried::at(window, at);
+    {
+        // A maximized window cannot be placed: back to its own size first.
+        win::unmaximize(window);
+        let _ = win::Carried::at(window, at);
+    }
     #[cfg(target_os = "macos")]
     let _ = mac::Carried::at(window, at);
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -2132,4 +2258,35 @@ pub(crate) fn log(msg: &str) {
     lines.push(format!("{now} [{}] {msg}", std::process::id()));
     let skip = lines.len().saturating_sub(200);
     let _ = std::fs::write(&path, lines[skip..].join("\n") + "\n");
+}
+
+#[cfg(test)]
+mod tab_tests {
+    // Not everything: gpui has a `test` of its own.
+    use super::{TAB_WIDTH, tab_widths};
+
+    #[test]
+    fn tabs_always_fit() {
+        for (window, most) in [(360., 50), (1000., 150), (1280., 200), (3440., 500)] {
+            for scale in [1., 1.25, 1.5, 1.75, 2.] {
+                let mut filled = None;
+                for count in 1..=most {
+                    let widths = tab_widths(window, scale, count, count - 1);
+                    assert_eq!(widths.len(), count);
+                    assert!(widths.iter().all(|w| (0. ..=TAB_WIDTH).contains(w)));
+                    // On screen every width and gap is whole pixels.
+                    let gap = 2. * (2. * scale as f64).ceil();
+                    let tabs: f64 = widths.iter().map(|w| (*w as f64 * scale as f64).round() + gap).sum();
+                    let end = tabs / scale as f64 + 8. + 33.;
+                    assert!(end <= window as f64, "{count} tabs in {window} at {scale}: {end}");
+                    // Once the strip is full, the + no longer moves.
+                    if widths[0] < 170. {
+                        let was = *filled.get_or_insert(end);
+                        assert!((end - was).abs() < 1.01, "{count} tabs in {window} at {scale}: {was} -> {end}");
+                    }
+                }
+            }
+        }
+        assert_eq!(tab_widths(1280., 1., 3, 0), vec![TAB_WIDTH; 3]);
+    }
 }

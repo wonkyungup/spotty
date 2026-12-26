@@ -496,6 +496,88 @@ pub fn restore(window: &gpui::Window) {
     }
 }
 
+/// Takes a maximized window back to its own size.
+pub fn unmaximize(window: &gpui::Window) {
+    use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, SW_RESTORE, ShowWindow};
+    if let Some(h) = hwnd(window) {
+        unsafe {
+            if IsZoomed(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+        }
+    }
+}
+
+/// Whether the main mouse button is held now (the right one, if swapped).
+pub fn left_button_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    unsafe {
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        GetAsyncKeyState(button.0 as i32) as u16 & 0x8000 != 0
+    }
+}
+
+/// Whether mouse events still go to `window` wherever the pointer is, as
+/// they do from a press until its release.
+pub fn has_capture(window: &gpui::Window) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+    hwnd(window).is_some_and(|h| unsafe { GetCapture() } == h)
+}
+
+/// Whether `window` is the one seen under the pointer, title bar included.
+/// Looks past Spotty's own ghost of a held tab, and past overlays that let
+/// clicks through.
+pub fn under_pointer(window: &gpui::Window) -> bool {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_HWNDNEXT, GWL_EXSTYLE, GetCursorPos, GetTopWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+    let Some(me) = hwnd(window) else { return false };
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return false;
+        }
+        // From the front to the back.
+        let mut next = GetTopWindow(None);
+        while let Ok(h) = next {
+            next = GetWindow(h, GW_HWNDNEXT);
+            let mut r = RECT::default();
+            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || GetWindowRect(h, &mut r).is_err() {
+                continue;
+            }
+            if pt.x < r.left || pt.x >= r.right || pt.y < r.top || pt.y >= r.bottom {
+                continue;
+            }
+            if h == me {
+                return true;
+            }
+            let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let ghost = pid == std::process::id() && style & WS_EX_TOOLWINDOW.0 != 0;
+            // Visible by its style only: on another virtual desktop, or a
+            // suspended Store app.
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
+            if !ghost && style & WS_EX_TRANSPARENT.0 == 0 && cloaked == 0 {
+                return false;
+            }
+        }
+    }
+    false
+}
+
+/// Where the pointer is on screen now (device pixels).
+pub fn pointer() -> Option<POINT> {
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt).ok()? };
+    Some(pt)
+}
+
 /// A window kept under the pointer, moved there every frame while the
 /// button is held. Windows' own move loop (SC_MOVE) would fix the
 /// distance to the pointer when it starts, a moment after the window opens:
@@ -511,6 +593,19 @@ impl Carried {
     /// The window placed so the pointer is at `at` in its client area
     /// (logical pixels).
     pub fn at(window: &gpui::Window, at: gpui::Point<gpui::Pixels>) -> Option<Carried> {
+        let carried = Self::held(window, at)?;
+        carried.step();
+        Some(carried)
+    }
+
+    /// The window placed so that `spot`, a place on screen, is at `at` in it.
+    pub fn place(window: &gpui::Window, at: gpui::Point<gpui::Pixels>, spot: POINT) {
+        if let Some(carried) = Self::held(window, at) {
+            carried.put(spot);
+        }
+    }
+
+    fn held(window: &gpui::Window, at: gpui::Point<gpui::Pixels>) -> Option<Carried> {
         let hwnd = hwnd(window)?;
         let scale = window.scale_factor();
         let mut outer = RECT::default();
@@ -523,27 +618,20 @@ impl Carried {
         }
         let dx = (inner.x - outer.left) + (at.x.as_f32() * scale) as i32;
         let dy = (inner.y - outer.top) + (at.y.as_f32() * scale) as i32;
-        let carried = Carried { hwnd, dx, dy };
-        carried.step();
-        Some(carried)
+        Some(Carried { hwnd, dx, dy })
     }
 
     /// Moves the window under the pointer.
     pub fn step(&self) {
-        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
-        let mut pt = POINT::default();
+        if let Some(pt) = pointer() {
+            self.put(pt);
+        }
+    }
+
+    fn put(&self, pt: POINT) {
+        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
         unsafe {
-            if GetCursorPos(&mut pt).is_ok() {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    None,
-                    pt.x - self.dx,
-                    pt.y - self.dy,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
+            let _ = SetWindowPos(self.hwnd, None, pt.x - self.dx, pt.y - self.dy, 0, 0, flags);
         }
     }
 }

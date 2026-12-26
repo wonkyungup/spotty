@@ -2,7 +2,7 @@
 //! tabs in `lib/widgets/terminal/ide_tab.dart`): GitHub's dark and light
 //! palettes, applied over gpui-component's theme so every widget matches.
 
-use gpui::{App, Hsla, Window, rgb};
+use gpui::{App, Hsla, Window, rgb, transparent_black};
 use gpui_component::theme::{Theme, ThemeMode};
 
 #[derive(Clone, Copy)]
@@ -23,6 +23,9 @@ pub struct Palette {
     pub tab_active: Hsla,
     pub tab_hover: Hsla,
     pub tab_active_border: Hsla,
+    /// Tabs other than the active one.
+    pub tab_idle: Hsla,
+    pub tab_idle_border: Hsla,
 }
 
 fn c(hex: u32) -> Hsla {
@@ -47,6 +50,8 @@ impl Palette {
             tab_active: c(0x30363D),
             tab_hover: c(0x21262D),
             tab_active_border: c(0x444C56),
+            tab_idle: transparent_black(),
+            tab_idle_border: transparent_black(),
         }
     }
 
@@ -60,13 +65,16 @@ impl Palette {
             muted: c(0x656D76),
             selected: c(0xEFF1F3),
             hover: c(0xEAEEF2),
-            bar_bg: c(0xF6F8FA),
+            // Darker than the page, so the tabs stand out on it.
+            bar_bg: c(0xDDE2E8),
             bar_divider: c(0xD0D7DE),
             tab_text: c(0x1F2328),
-            tab_muted: c(0x656D76),
-            tab_active: c(0xCFD4DC),
-            tab_hover: c(0xE2E5EA),
-            tab_active_border: c(0xB7BDC6),
+            tab_muted: c(0x4B535D),
+            tab_active: c(0xFFFFFF),
+            tab_hover: c(0xD0D6DD),
+            tab_active_border: c(0x8C959F),
+            tab_idle: c(0xEBEEF2),
+            tab_idle_border: c(0xC4CBD3),
         }
     }
 
@@ -106,7 +114,7 @@ fn recolor(cx: &mut App) {
         t.popover_foreground = p.text;
         t.secondary = p.selected;
         t.secondary_hover = p.hover;
-        t.secondary_active = p.tab_active;
+        t.secondary_active = p.border;
         t.secondary_foreground = p.text;
         t.sidebar = p.sidebar;
         t.sidebar_border = p.border;
