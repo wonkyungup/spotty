@@ -25,7 +25,7 @@ Spotty indexes the 1.6 million files on a typical C: drive in about 6 seconds (a
 
 <p align="center"><b>Windows</b></p>
 
-<p align="center"><img src="docs/demo.gif" width="960" alt="Typing a name narrows 1.6 million files at once; type / for filters by extension, size and more"></p>
+<p align="center"><img src="docs/demo.gif" width="960" alt="Typing a name narrows the list at once; type / for filters by extension, size and more; drag a tab out to make it a window, and back to join it again"></p>
 
 <p align="center"><b>macOS</b></p>
 
@@ -98,8 +98,10 @@ For example `invoice ext:pdf path:downloads`, or `ext:mp4 size:>1gb dm:<2025` fo
 
 ### Tabs and windows
 - Each tab keeps its own search and sort order.
-- **Drag a tab off the tab bar** and a small copy of it follows the pointer. Let go anywhere off the tab bar, inside the window or out, it becomes a new window there; over another Spotty window's tab bar, it joins those tabs. Let go on its own tab bar, it stays.
-- Drag tabs within the tab bar to reorder them.
+- **Several windows**: drag a tab off the tab bar and let go, inside the window or out, and it becomes a window of its own right there, with its search and sort order. While you hold it only the tab follows the pointer, beyond the window too; nothing opens until you let go.
+- **Join windows again**: let the tab go over another Spotty window's tab bar and it takes its place among those tabs. A window whose only tab leaves closes.
+- **Reorder**: drag tabs along the tab bar. Changed your mind halfway? Let go on the tab bar and the tab stays.
+- **Many tabs**: they narrow together, as in a browser, so all of them and the **+** button stay in view.
 
 ### Theme
 - Dark, light, or follow the system setting.
