@@ -85,9 +85,13 @@ jobs:
           if-no-files-found: error
 
   macos:
-    needs: version
+    # After Windows, and one at a time: asked for together, one of the macOS
+    # jobs was cancelled after 15 minutes without a runner.
+    needs: [version, windows]
     runs-on: macos-latest
     strategy:
+      fail-fast: false
+      max-parallel: 1
       matrix:
         include:
           - arch: arm64
